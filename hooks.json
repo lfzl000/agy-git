@@ -1,0 +1,30 @@
+{
+  "agy-git-session-tracker": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./bin/agy-git-hook",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./bin/agy-git-hook",
+        "timeout": 5
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|run_command|replace_file_content|multi_replace_file_content|.*apply_edits.*|.*run_checks.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./bin/agy-git-hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

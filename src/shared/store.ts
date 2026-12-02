@@ -1,0 +1,423 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  CommitDraft,
+  GitFileEntry,
+  RuntimeState,
+  SessionChangeGroup,
+  SessionFileEntry,
+  SessionRecord,
+  UserPrefs,
+} from './types.js';
+
+export interface SnapshotFileInfo {
+  status: string;
+  mtimeMs: number;
+  size: number;
+}
+
+export interface RepoSnapshot {
+  updatedAt: string;
+  files: Record<string, SnapshotFileInfo>;
+}
+
+const MAX_RECENT_REPOS = 12;
+
+export function resolveDataDir(explicitDataDir?: string): string {
+  if (explicitDataDir && explicitDataDir.trim()) {
+    return path.resolve(explicitDataDir.trim());
+  }
+  if (process.env.AGY_GIT_DATA_DIR && process.env.AGY_GIT_DATA_DIR.trim()) {
+    return path.resolve(process.env.AGY_GIT_DATA_DIR.trim());
+  }
+  if (process.env.PLUGIN_DATA && process.env.PLUGIN_DATA.trim()) {
+    return path.resolve(process.env.PLUGIN_DATA.trim());
+  }
+  return path.join(os.homedir(), '.gemini', 'config', 'plugins', 'agy-git', '.data');
+}
+
+function repoHash(repoRoot: string): string {
+  return crypto.createHash('sha1').update(path.resolve(repoRoot)).digest('hex').slice(0, 16);
+}
+
+function readJsonSafe<T>(filePath: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    if (!raw.trim()) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+export class PluginStore {
+  readonly dataDir: string;
+
+  constructor(dataDir?: string) {
+    this.dataDir = resolveDataDir(dataDir);
+  }
+
+  private runtimePath(): string {
+    return path.join(this.dataDir, 'runtime.json');
+  }
+
+  private prefsPath(): string {
+    return path.join(this.dataDir, 'state.json');
+  }
+
+  private repoDir(repoRoot: string): string {
+    return path.join(this.dataDir, 'repos', repoHash(repoRoot));
+  }
+
+  private sessionsPath(repoRoot: string): string {
+    return path.join(this.repoDir(repoRoot), 'sessions.json');
+  }
+
+  private snapshotPath(repoRoot: string): string {
+    return path.join(this.repoDir(repoRoot), 'snapshot.json');
+  }
+
+  private draftPath(repoRoot: string): string {
+    return path.join(this.repoDir(repoRoot), 'draft.json');
+  }
+
+  getRuntime(): RuntimeState {
+    return readJsonSafe<RuntimeState>(this.runtimePath(), {
+      recentRepos: [],
+      updatedAt: new Date(0).toISOString(),
+    });
+  }
+
+  updateRuntime(patch: {
+    activeRepoRoot?: string | null;
+    activeConversationId?: string | null;
+    projectId?: string | null;
+    conversationIdForRepo?: string | null;
+  }): RuntimeState {
+    const current = this.getRuntime();
+    const recentRepos = [...(current.recentRepos ?? [])];
+    const projectRepoMap = { ...(current.projectRepoMap ?? {}) };
+    const conversationRepoMap = { ...(current.conversationRepoMap ?? {}) };
+
+    let resolvedRepo: string | undefined;
+    if (patch.activeRepoRoot) {
+      resolvedRepo = path.resolve(patch.activeRepoRoot);
+      const filtered = recentRepos.filter((r) => r !== resolvedRepo);
+      filtered.unshift(resolvedRepo);
+      current.recentRepos = filtered.slice(0, MAX_RECENT_REPOS);
+      current.activeRepoRoot = resolvedRepo;
+    }
+
+    if (patch.activeConversationId) {
+      current.activeConversationId = patch.activeConversationId;
+    }
+
+    if (patch.projectId && patch.projectId !== 'outside-of-project') {
+      current.activeProjectId = patch.projectId;
+      if (resolvedRepo) {
+        projectRepoMap[patch.projectId] = resolvedRepo;
+      }
+    }
+
+    const convKey = patch.conversationIdForRepo || patch.activeConversationId;
+    if (convKey && resolvedRepo) {
+      conversationRepoMap[convKey] = resolvedRepo;
+    }
+
+    // Keep map sizes bounded to the most recent 60 entries.
+    const trimMap = (m: Record<string, string>) => {
+      const entries = Object.entries(m);
+      if (entries.length <= 60) return m;
+      return Object.fromEntries(entries.slice(entries.length - 60));
+    };
+
+    current.projectRepoMap = trimMap(projectRepoMap);
+    current.conversationRepoMap = trimMap(conversationRepoMap);
+    current.updatedAt = new Date().toISOString();
+    writeJsonAtomic(this.runtimePath(), current);
+    return current;
+  }
+
+  getPrefs(): UserPrefs {
+    return readJsonSafe<UserPrefs>(this.prefsPath(), {
+      includeSessionTrailer: true,
+    });
+  }
+
+  updatePrefs(patch: Partial<UserPrefs>): UserPrefs {
+    const next: UserPrefs = {
+      ...this.getPrefs(),
+      ...patch,
+    };
+    writeJsonAtomic(this.prefsPath(), next);
+    return next;
+  }
+
+  getSessions(repoRoot: string): Record<string, SessionRecord> {
+    return readJsonSafe<Record<string, SessionRecord>>(this.sessionsPath(repoRoot), {});
+  }
+
+  upsertSessionMeta(
+    repoRoot: string,
+    conversationId: string,
+    meta: {
+      title?: string;
+      firstUserInput?: string;
+      lastUserInput?: string;
+      transcriptPath?: string;
+    },
+  ): SessionRecord {
+    const all = this.getSessions(repoRoot);
+    const now = new Date().toISOString();
+    const existing: SessionRecord = all[conversationId] ?? {
+      conversationId,
+      createdAt: now,
+      updatedAt: now,
+      files: {},
+    };
+
+    if (meta.title) existing.title = meta.title;
+    if (meta.transcriptPath) existing.transcriptPath = meta.transcriptPath;
+    if (meta.firstUserInput && !existing.firstUserInput) {
+      existing.firstUserInput = meta.firstUserInput;
+    }
+    if (meta.lastUserInput) {
+      if (!existing.firstUserInput) existing.firstUserInput = meta.lastUserInput;
+      existing.lastUserInput = meta.lastUserInput;
+    }
+    existing.updatedAt = now;
+
+    all[conversationId] = existing;
+    writeJsonAtomic(this.sessionsPath(repoRoot), all);
+    return existing;
+  }
+
+  recordSessionFiles(
+    repoRoot: string,
+    conversationId: string,
+    relFiles: string[],
+    meta: {
+      toolName?: string;
+      title?: string;
+      lastUserInput?: string;
+      transcriptPath?: string;
+    } = {},
+  ): SessionRecord {
+    const all = this.getSessions(repoRoot);
+    const now = new Date().toISOString();
+    const record: SessionRecord = all[conversationId] ?? {
+      conversationId,
+      createdAt: now,
+      updatedAt: now,
+      files: {},
+    };
+
+    if (meta.title) record.title = meta.title;
+    if (meta.transcriptPath) record.transcriptPath = meta.transcriptPath;
+    if (meta.lastUserInput) {
+      if (!record.firstUserInput) record.firstUserInput = meta.lastUserInput;
+      record.lastUserInput = meta.lastUserInput;
+    }
+
+    for (const relPath of relFiles) {
+      const normalized = relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!normalized) continue;
+      const prev = record.files[normalized];
+      const tools = new Set(prev?.tools ?? []);
+      if (meta.toolName) tools.add(meta.toolName);
+      record.files[normalized] = {
+        firstTouchedAt: prev?.firstTouchedAt ?? now,
+        lastTouchedAt: now,
+        touchCount: (prev?.touchCount ?? 0) + 1,
+        tools: Array.from(tools),
+      };
+    }
+
+    record.updatedAt = now;
+    all[conversationId] = record;
+    writeJsonAtomic(this.sessionsPath(repoRoot), all);
+    return record;
+  }
+
+  reassignFilesToSession(repoRoot: string, relFiles: string[], targetSessionId: string | null): void {
+    const all = this.getSessions(repoRoot);
+    const now = new Date().toISOString();
+    const normalizedSet = new Set(relFiles.map((f) => f.replace(/\\/g, '/').replace(/^\.\//, '')));
+
+    for (const session of Object.values(all)) {
+      for (const file of normalizedSet) {
+        if (targetSessionId === null || session.conversationId !== targetSessionId) {
+          delete session.files[file];
+        }
+      }
+    }
+
+    if (targetSessionId) {
+      const target: SessionRecord = all[targetSessionId] ?? {
+        conversationId: targetSessionId,
+        createdAt: now,
+        updatedAt: now,
+        files: {},
+      };
+      for (const file of normalizedSet) {
+        const prev = target.files[file];
+        const tools = new Set(prev?.tools ?? []);
+        tools.add('manual');
+        target.files[file] = {
+          firstTouchedAt: prev?.firstTouchedAt ?? now,
+          lastTouchedAt: now,
+          touchCount: (prev?.touchCount ?? 0) + 1,
+          tools: Array.from(tools),
+        };
+      }
+      target.updatedAt = now;
+      all[targetSessionId] = target;
+    }
+
+    writeJsonAtomic(this.sessionsPath(repoRoot), all);
+  }
+
+  getSnapshot(repoRoot: string): RepoSnapshot {
+    return readJsonSafe<RepoSnapshot>(this.snapshotPath(repoRoot), {
+      updatedAt: new Date(0).toISOString(),
+      files: {},
+    });
+  }
+
+  saveSnapshot(repoRoot: string, snapshot: RepoSnapshot): void {
+    writeJsonAtomic(this.snapshotPath(repoRoot), snapshot);
+  }
+
+  getDraft(repoRoot: string): CommitDraft | null {
+    return readJsonSafe<CommitDraft | null>(this.draftPath(repoRoot), null);
+  }
+
+  saveDraft(repoRoot: string, draft: CommitDraft | null): void {
+    if (!draft) {
+      const p = this.draftPath(repoRoot);
+      if (fs.existsSync(p)) fs.rmSync(p, { force: true });
+      return;
+    }
+    writeJsonAtomic(this.draftPath(repoRoot), draft);
+  }
+
+  /**
+   * Cross-reference live git status files with tracked session records.
+   * Clean files are omitted from display groups; shared files are marked with `sharedWith`.
+   */
+  async buildSessionGroups(
+    repoRoot: string,
+    liveFiles: GitFileEntry[],
+    activeConversationId: string | null,
+    resolveTitle?: (conversationId: string, record: SessionRecord) => Promise<string | undefined>,
+  ): Promise<SessionChangeGroup[]> {
+    const sessions = this.getSessions(repoRoot);
+    const liveByPath = new Map(liveFiles.map((f) => [f.path, f]));
+
+    // Map each live file to all sessions that touched it.
+    const fileToSessions = new Map<string, string[]>();
+    for (const [convId, record] of Object.entries(sessions)) {
+      for (const filePath of Object.keys(record.files)) {
+        if (!liveByPath.has(filePath)) continue;
+        const list = fileToSessions.get(filePath) ?? [];
+        list.push(convId);
+        fileToSessions.set(filePath, list);
+      }
+    }
+
+    const groups: SessionChangeGroup[] = [];
+    const assignedPaths = new Set<string>();
+
+    for (const [convId, record] of Object.entries(sessions)) {
+      const matchingEntries: SessionFileEntry[] = [];
+
+      for (const [filePath, touch] of Object.entries(record.files)) {
+        const live = liveByPath.get(filePath);
+        if (!live) continue;
+        assignedPaths.add(filePath);
+        const owners = fileToSessions.get(filePath) ?? [];
+        matchingEntries.push({
+          ...live,
+          sharedWith: owners.filter((id) => id !== convId),
+          tools: touch.tools,
+          lastTouchedAt: touch.lastTouchedAt,
+        });
+      }
+
+      if (matchingEntries.length === 0) continue;
+
+      matchingEntries.sort((a, b) => a.path.localeCompare(b.path));
+
+      let resolvedTitle = record.title;
+      if (!resolvedTitle && resolveTitle) {
+        try {
+          resolvedTitle = await resolveTitle(convId, record);
+          if (resolvedTitle) {
+            record.title = resolvedTitle;
+            sessions[convId] = record;
+            writeJsonAtomic(this.sessionsPath(repoRoot), sessions);
+          }
+        } catch {
+          // Non-fatal fallback below.
+        }
+      }
+
+      const fallbackTitle =
+        resolvedTitle ||
+        record.firstUserInput?.slice(0, 48) ||
+        record.lastUserInput?.slice(0, 48) ||
+        `会话 ${convId.slice(0, 8)}`;
+
+      groups.push({
+        conversationId: convId,
+        title: fallbackTitle,
+        subtitle: record.lastUserInput && record.lastUserInput !== fallbackTitle ? record.lastUserInput : undefined,
+        isCurrent: Boolean(activeConversationId && convId === activeConversationId),
+        isUnassigned: false,
+        updatedAt: record.updatedAt,
+        files: matchingEntries,
+      });
+    }
+
+    // Current session first, then most recently updated.
+    groups.sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+    // Collect unassigned files (e.g. edited manually outside agent tools).
+    const unassignedFiles: SessionFileEntry[] = liveFiles
+      .filter((f) => !assignedPaths.has(f.path))
+      .map((f) => ({
+        ...f,
+        sharedWith: [],
+        tools: [],
+      }))
+      .sort((a, b) => a.path.localeCompare(b.path));
+
+    if (unassignedFiles.length > 0) {
+      groups.push({
+        conversationId: 'unassigned',
+        title: '未归属 / 手动改动',
+        subtitle: '由编辑器手动修改或插件启用前产生的变更',
+        isCurrent: false,
+        isUnassigned: true,
+        updatedAt: new Date(0).toISOString(),
+        files: unassignedFiles,
+      });
+    }
+
+    return groups;
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "git": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/agy-git-server",
+        "--data_dir=${PLUGIN_DATA}"
+      ]
+    }
+  }
+}

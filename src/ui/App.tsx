@@ -1,0 +1,958 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  App as McpApp,
+  applyDocumentTheme,
+  applyHostStyleVariables,
+} from '@modelcontextprotocol/ext-apps';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod/v4';
+import type {
+  CommitDraft,
+  CommitLogEntry,
+  GitFileEntry,
+  PanelData,
+  PanelTab,
+  SessionChangeGroup,
+} from '../shared/types';
+import { BranchesTab } from './components/BranchesTab';
+import { ChangesTab } from './components/ChangesTab';
+import { CommitBox } from './components/CommitBox';
+import { DiffDrawer } from './components/DiffDrawer';
+import { Header } from './components/Header';
+import { HistoryTab } from './components/HistoryTab';
+import { SessionsTab } from './components/SessionsTab';
+
+const ToggleAuxPaneResultSchema = z
+  .object({
+    isError: z.boolean().optional(),
+  })
+  .passthrough();
+
+interface ToastState {
+  type: 'info' | 'success' | 'error';
+  text: string;
+}
+
+interface DiffDrawerState {
+  title: string;
+  filePath?: string;
+  stagedMode?: boolean;
+  diffText: string;
+  loading: boolean;
+}
+
+function toFileUri(absPath: string): string {
+  const normalized = absPath.replace(/\\/g, '/');
+  const encoded = normalized
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return normalized.startsWith('/') ? `file://${encoded}` : `file:///${encoded}`;
+}
+
+function extractTextFromResult(result: CallToolResult): string {
+  const firstText = result.content?.find((c) => c.type === 'text');
+  return firstText && 'text' in firstText ? firstText.text : '';
+}
+
+export default function App() {
+  const appRef = useRef<McpApp | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const draftSaveTimerRef = useRef<number | null>(null);
+  const lastDraftTimestampRef = useRef<string | null>(null);
+  const dirtyMessageRef = useRef(false);
+  const pinnedRepoRef = useRef<string | null>(null);
+  const lastRepoRootRef = useRef<string | null>(null);
+  const lastAutoRefreshAtRef = useRef<number>(0);
+
+  const [connected, setConnected] = useState(false);
+  const [canSendMessage, setCanSendMessage] = useState(false);
+  const [pinnedRepo, setPinnedRepo] = useState(false);
+  const [panelData, setPanelData] = useState<PanelData | null>(null);
+  const [activeTab, setActiveTab] = useState<PanelTab>('sessions');
+  const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
+  const [focusedSessionId, setFocusedSessionId] = useState<string | undefined>(undefined);
+  const [commitMessage, setCommitMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const [diffDrawer, setDiffDrawer] = useState<DiffDrawerState | null>(null);
+
+  const showToast = useCallback((type: ToastState['type'], text: string) => {
+    setToast({ type, text });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const applyPanelPayload = useCallback(
+    (next: PanelData, opts: { forceDraftSync?: boolean } = {}) => {
+      const nextRoot = next.repo?.repoRoot ?? null;
+      const repoChanged = nextRoot !== lastRepoRootRef.current;
+      if (repoChanged) {
+        lastRepoRootRef.current = nextRoot;
+        lastDraftTimestampRef.current = null;
+        dirtyMessageRef.current = false;
+        setCommitMessage(next.draft?.message ?? '');
+        setFocusedSessionId(undefined);
+      }
+
+      setPanelData(next);
+      if (next.initialTab) {
+        setActiveTab(next.initialTab);
+      }
+
+      const liveSet = new Set((next.repo?.files ?? []).map((f) => f.path));
+      setSelectedFiles((prev) => {
+        const kept = repoChanged
+          ? new Set<string>()
+          : new Set(Array.from(prev).filter((p) => liveSet.has(p)));
+        if (kept.size > 0) return kept;
+
+        const currentGroup = next.sessions.find((s) => s.isCurrent);
+        if (currentGroup && currentGroup.files.length > 0) {
+          setFocusedSessionId(currentGroup.conversationId);
+          return new Set(currentGroup.files.map((f) => f.path));
+        }
+
+        if (next.sessions.length === 1) {
+          const only = next.sessions[0];
+          setFocusedSessionId(only.isUnassigned ? undefined : only.conversationId);
+          return new Set(only.files.map((f) => f.path));
+        }
+
+        return new Set();
+      });
+
+      if (next.draft && next.draft.message) {
+        const isNewDraft = next.draft.updatedAt !== lastDraftTimestampRef.current;
+        const isAiUpdate = next.draft.source === 'ai' && isNewDraft;
+        if (repoChanged || opts.forceDraftSync || isAiUpdate || (!dirtyMessageRef.current && isNewDraft)) {
+          lastDraftTimestampRef.current = next.draft.updatedAt;
+          setCommitMessage(next.draft.message);
+          dirtyMessageRef.current = false;
+          if (next.draft.source === 'ai') {
+            setAiGenerating(false);
+          }
+        }
+      } else if (repoChanged) {
+        setCommitMessage('');
+      }
+    },
+    [],
+  );
+
+  const applyPanelPayloadRef = useRef(applyPanelPayload);
+  applyPanelPayloadRef.current = applyPanelPayload;
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  useEffect(() => {
+    const app = new McpApp({ name: 'agy-git', version: '0.1.0' }, {});
+    appRef.current = app;
+
+    app.ontoolinput = ({ arguments: args }) => {
+      const tab = args?.tab;
+      if (tab === 'sessions' || tab === 'changes' || tab === 'branches' || tab === 'history') {
+        setActiveTab(tab);
+      }
+    };
+
+    app.ontoolresult = (result) => {
+      if (result.isError) {
+        showToastRef.current('error', extractTextFromResult(result) || '工具调用失败');
+        return;
+      }
+      const sc = result.structuredContent as unknown as PanelData | undefined;
+      if (sc && 'recentRepos' in sc) {
+        applyPanelPayloadRef.current(sc, { forceDraftSync: sc.draft?.source === 'ai' });
+      }
+    };
+
+    app.ontoolcancelled = () => {
+      setBusy(false);
+      setAiGenerating(false);
+    };
+
+    app.onhostcontextchanged = (ctx) => {
+      if (ctx.theme) applyDocumentTheme(ctx.theme);
+      if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    };
+
+    let cancelled = false;
+
+    void (async () => {
+      try {
+        await app.connect();
+        if (cancelled) return;
+
+        const ctx = app.getHostContext();
+        if (ctx?.theme) applyDocumentTheme(ctx.theme);
+        if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+
+        const caps = app.getHostCapabilities();
+        setCanSendMessage(Boolean(caps?.message));
+        setConnected(true);
+
+        const initial = await app.callServerTool({
+          name: 'app_refresh_state',
+          arguments: {},
+        });
+        if (!cancelled && !initial.isError && initial.structuredContent) {
+          applyPanelPayloadRef.current(initial.structuredContent as unknown as PanelData);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          showToastRef.current('error', `连接宿主失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
+      if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
+    };
+  }, []);
+
+  const callTool = useCallback(
+    async (name: string, args: Record<string, unknown> = {}) => {
+      const app = appRef.current;
+      if (!app) throw new Error('尚未连接到宿主');
+      const result = await app.callServerTool({ name, arguments: args });
+      if (result.isError) {
+        throw new Error(extractTextFromResult(result) || `${name} 执行失败`);
+      }
+      return result;
+    },
+    [],
+  );
+
+  const currentRepoRoot = panelData?.repo?.repoRoot;
+
+  const refreshState = useCallback(
+    async (
+      overrideRepoPath?: string,
+      opts: { silent?: boolean; forceDraftSync?: boolean; persistRepo?: boolean } = {},
+    ) => {
+      if (!opts.silent) setBusy(true);
+      try {
+        const targetRepo = overrideRepoPath ?? pinnedRepoRef.current ?? undefined;
+        const result = await callTool('app_refresh_state', {
+          ...(targetRepo ? { repoPath: targetRepo } : {}),
+          ...(opts.persistRepo ? { persistRepo: true } : {}),
+        });
+        const sc = result.structuredContent as unknown as PanelData | undefined;
+        if (sc) applyPanelPayload(sc, { forceDraftSync: opts.forceDraftSync });
+      } catch (err) {
+        if (!opts.silent) {
+          showToast('error', err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (!opts.silent) setBusy(false);
+      }
+    },
+    [applyPanelPayload, callTool, showToast],
+  );
+
+  // Auto-detect project switches when panel regains focus or becomes visible.
+  useEffect(() => {
+    if (!connected) return;
+    const maybeAutoRefresh = () => {
+      if (pinnedRepoRef.current || busy || aiGenerating) return;
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastAutoRefreshAtRef.current < 1500) return;
+      lastAutoRefreshAtRef.current = now;
+      void refreshState(undefined, { silent: true });
+    };
+
+    window.addEventListener('focus', maybeAutoRefresh);
+    document.addEventListener('visibilitychange', maybeAutoRefresh);
+    return () => {
+      window.removeEventListener('focus', maybeAutoRefresh);
+      document.removeEventListener('visibilitychange', maybeAutoRefresh);
+    };
+  }, [aiGenerating, busy, connected, refreshState]);
+
+  const runPanelMutation = useCallback(
+    async (fn: () => Promise<{ successMsg?: string; nextPanel?: PanelData }>) => {
+      setBusy(true);
+      try {
+        const { successMsg, nextPanel } = await fn();
+        if (nextPanel) applyPanelPayload(nextPanel);
+        if (successMsg) showToast('success', successMsg);
+      } catch (err) {
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [applyPanelPayload, showToast],
+  );
+
+  const handleChangeMessage = (val: string) => {
+    setCommitMessage(val);
+    dirtyMessageRef.current = true;
+    if (!currentRepoRoot) return;
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+
+    const persist = () => {
+      void callTool('app_save_draft', {
+        repoPath: currentRepoRoot,
+        message: val,
+        ...(focusedSessionId ? { sessionId: focusedSessionId } : {}),
+        files: Array.from(selectedFiles),
+      })
+        .then((res) => {
+          const sc = res.structuredContent as { updatedAt?: string | null } | undefined;
+          if (sc && 'updatedAt' in sc) {
+            lastDraftTimestampRef.current = sc.updatedAt ?? null;
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    if (!val.trim()) {
+      lastDraftTimestampRef.current = null;
+      persist();
+      return;
+    }
+
+    draftSaveTimerRef.current = window.setTimeout(persist, 400);
+  };
+
+  const handleSelectRepo = (repoPath: string) => {
+    dirtyMessageRef.current = false;
+    setCommitMessage('');
+    setSelectedFiles(new Set());
+    if (repoPath === '__auto__') {
+      pinnedRepoRef.current = null;
+      setPinnedRepo(false);
+      void (async () => {
+        await callTool('app_update_prefs', { lastSelectedRepo: null }).catch(() => undefined);
+        await refreshState(undefined, { forceDraftSync: true });
+      })();
+      return;
+    }
+    pinnedRepoRef.current = repoPath;
+    setPinnedRepo(true);
+    void refreshState(repoPath, { forceDraftSync: true, persistRepo: true });
+  };
+
+  const handleSync = (action: 'fetch' | 'pull' | 'push', setUpstream = false) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_sync', {
+        repoPath: currentRepoRoot,
+        action,
+        setUpstream,
+      });
+      const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+      return {
+        successMsg: sc?.message || extractTextFromResult(res) || `${action} 完成`,
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleStageFiles = (files: string[], all = false) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_stage', {
+        repoPath: currentRepoRoot,
+        ...(all ? { all: true } : { files }),
+      });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return {
+        successMsg: all ? '已暂存全部文件' : `已暂存 ${files.length} 个文件`,
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleUnstageFiles = (files: string[], all = false) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_unstage', {
+        repoPath: currentRepoRoot,
+        ...(all ? { all: true } : { files }),
+      });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return {
+        successMsg: all ? '已全部取消暂存' : `已取消暂存 ${files.length} 个文件`,
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleDiscardFile = (filePath: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('app_discard_files', {
+        repoPath: currentRepoRoot,
+        files: [filePath],
+      });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return {
+        successMsg: `已放弃 ${filePath} 的未提交更改`,
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleReassignFile = (filePath: string, targetSessionId: string | null) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('app_reassign_files', {
+        repoPath: currentRepoRoot,
+        files: [filePath],
+        targetSessionId,
+      });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return {
+        successMsg: '已更新文件会话归属',
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleFastDraft = async (overrideSessionId?: string, overrideFiles?: string[]) => {
+    if (!currentRepoRoot) return;
+    setBusy(true);
+    try {
+      const targetFiles =
+        overrideFiles ?? (selectedFiles.size > 0 ? Array.from(selectedFiles) : undefined);
+      const res = await callTool('app_generate_fast_draft', {
+        repoPath: currentRepoRoot,
+        ...(overrideSessionId ?? focusedSessionId
+          ? { sessionId: overrideSessionId ?? focusedSessionId }
+          : {}),
+        ...(targetFiles && targetFiles.length > 0 ? { files: targetFiles } : {}),
+      });
+      const sc = res.structuredContent as { draft?: CommitDraft } | undefined;
+      if (sc?.draft?.message) {
+        lastDraftTimestampRef.current = sc.draft.updatedAt;
+        setCommitMessage(sc.draft.message);
+        dirtyMessageRef.current = false;
+        showToast('success', '已按 AGENTS.md 规则生成快速草稿');
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAiGenerate = async () => {
+    const app = appRef.current;
+    if (!app || !currentRepoRoot) return;
+
+    const files = Array.from(selectedFiles);
+    setAiGenerating(true);
+    const prevUpdatedAt = panelData?.draft?.updatedAt ?? null;
+
+    try {
+      // 1. Primary path: silent background generation via fastest model on MCP server (never touches chat box).
+      const directRes = await callTool('app_generate_ai_draft', {
+        repoPath: currentRepoRoot,
+        ...(focusedSessionId ? { sessionId: focusedSessionId } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      });
+
+      const directSc = directRes.structuredContent as
+        | {
+            ok?: boolean;
+            draft?: CommitDraft;
+            model?: string;
+            needsBackgroundMessage?: boolean;
+            reason?: string;
+          }
+        | undefined;
+
+      if (directSc?.ok && directSc.draft?.message) {
+        lastDraftTimestampRef.current = directSc.draft.updatedAt;
+        setCommitMessage(directSc.draft.message);
+        dirtyMessageRef.current = false;
+        setAiGenerating(false);
+        showToast('success', `已由后台模型 (${directSc.model || 'fast'}) 生成并回填草稿`);
+        return;
+      }
+
+      // 2. Fallback path: if server cannot reach LS/API directly, use Antigravity silent background conversation.
+      if (directSc?.needsBackgroundMessage && canSendMessage) {
+        const scopeHint =
+          files.length > 0
+            ? `目标文件：${files.join(', ')}`
+            : focusedSessionId
+              ? `目标会话 ID：${focusedSessionId}`
+              : '目标范围：当前会话或暂存区更改';
+
+        const bgRes = await app.sendMessage({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text:
+                `请为仓库 ${currentRepoRoot} 生成符合项目 AGENTS.md 规范的 commit message 草稿（${scopeHint}）。\n` +
+                `请调用 agy-git 的 git_commit_context 读取规范与完整 diff，然后调用 set_commit_draft 填入草稿区（不要直接执行 git_commit）。`,
+            },
+          ],
+          _meta: {
+            'com.google.antigravity/message': { target: 'new' },
+          },
+        } as unknown as Parameters<McpApp['sendMessage']>[0]);
+
+        if (bgRes.isError) {
+          throw new Error(directSc.reason || '后台 AI 任务发起失败');
+        }
+
+        showToast('info', '正在后台静默生成 Commit 草稿，完成后自动回填...');
+
+        if (pollTimerRef.current !== null) {
+          window.clearInterval(pollTimerRef.current);
+        }
+
+        let ticks = 0;
+        pollTimerRef.current = window.setInterval(() => {
+          ticks += 1;
+          void (async () => {
+            try {
+              const refreshed = await callTool('app_refresh_state', {
+                repoPath: currentRepoRoot,
+              });
+              const sc = refreshed.structuredContent as unknown as PanelData | undefined;
+              if (sc?.draft && sc.draft.source === 'ai' && sc.draft.updatedAt !== prevUpdatedAt) {
+                lastDraftTimestampRef.current = sc.draft.updatedAt;
+                setCommitMessage(sc.draft.message);
+                dirtyMessageRef.current = false;
+                setAiGenerating(false);
+                setPanelData(sc);
+                showToast('success', '后台 AI 已生成 commit 草稿并回填');
+                if (pollTimerRef.current !== null) {
+                  window.clearInterval(pollTimerRef.current);
+                  pollTimerRef.current = null;
+                }
+                return;
+              }
+            } catch {
+              // Keep polling until timeout.
+            }
+            if (ticks >= 60) {
+              setAiGenerating(false);
+              if (pollTimerRef.current !== null) {
+                window.clearInterval(pollTimerRef.current);
+                pollTimerRef.current = null;
+              }
+              showToast('error', '后台生成等待超时，请点击 ↻ 刷新或先使用 ⚡ 快速草稿');
+            }
+          })();
+        }, 2000);
+        return;
+      }
+
+      // 3. Final graceful fallback: rule-based fast draft.
+      setAiGenerating(false);
+      showToast('info', `${directSc?.reason || '后台模型暂不可用'}，已自动切换为快速规则草稿`);
+      await handleFastDraft();
+    } catch (err) {
+      setAiGenerating(false);
+      showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const stagedFiles = useMemo(
+    () => (panelData?.repo?.files ?? []).filter((f) => f.staged),
+    [panelData?.repo?.files],
+  );
+  const selectedList = useMemo(() => Array.from(selectedFiles), [selectedFiles]);
+
+  const useSelectedForCommit =
+    activeTab === 'sessions' || (selectedList.length > 0 && stagedFiles.length === 0);
+
+  const canCommit = Boolean(
+    commitMessage.trim() &&
+      ((useSelectedForCommit && selectedList.length > 0) || stagedFiles.length > 0),
+  );
+
+  const commitModeLabel = useSelectedForCommit
+    ? `提交所选 (${selectedList.length})`
+    : `提交已暂存 (${stagedFiles.length})`;
+
+  const executeCommit = (onlyStaged = false) => {
+    if (!currentRepoRoot || !commitMessage.trim()) return;
+    void runPanelMutation(async () => {
+      const filesToCommit =
+        !onlyStaged && useSelectedForCommit && selectedList.length > 0 ? selectedList : undefined;
+      const res = await callTool('git_commit', {
+        repoPath: currentRepoRoot,
+        message: commitMessage.trim(),
+        ...(filesToCommit ? { files: filesToCommit } : {}),
+        ...(filesToCommit && focusedSessionId ? { sessionId: focusedSessionId } : {}),
+        includeSessionTrailer: panelData?.prefs.includeSessionTrailer ?? true,
+      });
+      const sc = res.structuredContent as
+        | { commit?: { shortHash: string; subject: string }; panelData?: PanelData }
+        | undefined;
+      setCommitMessage('');
+      dirtyMessageRef.current = false;
+      setSelectedFiles(new Set());
+      lastDraftTimestampRef.current = null;
+      return {
+        successMsg: sc?.commit
+          ? `提交成功 [${sc.commit.shortHash}] ${sc.commit.subject}`
+          : '提交成功',
+        nextPanel: sc?.panelData,
+      };
+    });
+  };
+
+  const handleViewFileDiff = async (file: GitFileEntry, forceStaged?: boolean) => {
+    if (!currentRepoRoot) return;
+    const staged = typeof forceStaged === 'boolean' ? forceStaged : file.staged && !file.unstaged;
+    setDiffDrawer({
+      title: file.path,
+      filePath: file.path,
+      stagedMode: staged,
+      diffText: '',
+      loading: true,
+    });
+    try {
+      const res = await callTool('app_file_diff', {
+        repoPath: currentRepoRoot,
+        filePath: file.path,
+        staged,
+      });
+      const sc = res.structuredContent as { diff?: string } | undefined;
+      setDiffDrawer({
+        title: file.path,
+        filePath: file.path,
+        stagedMode: staged,
+        diffText: sc?.diff ?? extractTextFromResult(res),
+        loading: false,
+      });
+    } catch (err) {
+      setDiffDrawer({
+        title: file.path,
+        filePath: file.path,
+        stagedMode: staged,
+        diffText: `加载 Diff 失败：${err instanceof Error ? err.message : String(err)}`,
+        loading: false,
+      });
+    }
+  };
+
+  const handleInspectCommit = async (entry: CommitLogEntry) => {
+    if (!currentRepoRoot) return;
+    setDiffDrawer({
+      title: `${entry.shortHash} ${entry.subject}`,
+      diffText: '',
+      loading: true,
+    });
+    try {
+      const res = await callTool('app_commit_detail', {
+        repoPath: currentRepoRoot,
+        hash: entry.hash,
+      });
+      const sc = res.structuredContent as { detail?: string } | undefined;
+      setDiffDrawer({
+        title: `${entry.shortHash} ${entry.subject}`,
+        diffText: sc?.detail ?? extractTextFromResult(res),
+        loading: false,
+      });
+    } catch (err) {
+      setDiffDrawer({
+        title: `${entry.shortHash} ${entry.subject}`,
+        diffText: `加载提交详情失败：${err instanceof Error ? err.message : String(err)}`,
+        loading: false,
+      });
+    }
+  };
+
+  const handleOpenFileInEditor = async (relPath: string) => {
+    const app = appRef.current;
+    if (!app || !currentRepoRoot) return;
+    const absPath = `${currentRepoRoot.replace(/\/$/, '')}/${relPath}`;
+    try {
+      const res = await app.request(
+        {
+          method: 'com.google.antigravity/toggle-aux-pane',
+          params: { tabType: 'fileView', uri: toFileUri(absPath) },
+        } as unknown as Parameters<McpApp['request']>[0],
+        ToggleAuxPaneResultSchema as unknown as Parameters<McpApp['request']>[1],
+      );
+      if (res.isError) {
+        showToast('info', `文件位于：${absPath}`);
+      }
+    } catch {
+      showToast('info', `当前视图不支持直接打开编辑器：${absPath}`);
+    }
+  };
+
+  const handleToggleFile = (filePath: string) => {
+    setSelectedFiles((prev) => {
+      const next = new Set(prev);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      return next;
+    });
+  };
+
+  const handleSelectOnlySession = (group: SessionChangeGroup) => {
+    setFocusedSessionId(group.isUnassigned ? undefined : group.conversationId);
+    setSelectedFiles(new Set(group.files.map((f) => f.path)));
+    setActiveTab('sessions');
+  };
+
+  const handleDraftForSession = (group: SessionChangeGroup) => {
+    const paths = group.files.map((f) => f.path);
+    const sid = group.isUnassigned ? undefined : group.conversationId;
+    setFocusedSessionId(sid);
+    setSelectedFiles(new Set(paths));
+    void handleFastDraft(sid, paths);
+  };
+
+  const totalFiles = panelData?.repo?.files.length ?? 0;
+
+  return (
+    <div className="app-shell">
+      <Header
+        repo={panelData?.repo ?? null}
+        recentRepos={panelData?.recentRepos ?? []}
+        pinnedRepo={pinnedRepo}
+        busy={busy}
+        onSelectRepo={handleSelectRepo}
+        onRefresh={() => void refreshState(undefined, { forceDraftSync: false })}
+        onSync={handleSync}
+      />
+
+      <nav className="tabs" aria-label="功能页签">
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'sessions' ? 'active' : ''}`}
+          onClick={() => setActiveTab('sessions')}
+        >
+          会话提交
+          {totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'changes' ? 'active' : ''}`}
+          onClick={() => setActiveTab('changes')}
+        >
+          全部变更
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'branches' ? 'active' : ''}`}
+          onClick={() => setActiveTab('branches')}
+        >
+          分支/暂存
+        </button>
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`}
+          onClick={() => setActiveTab('history')}
+        >
+          历史
+        </button>
+      </nav>
+
+      <main className="main-body">
+        {!connected ? (
+          <div className="empty-state">正在连接 Antigravity 宿主...</div>
+        ) : !panelData?.repo ? (
+          <div className="empty-state">
+            {panelData?.error || '未检测到活跃 Git 仓库，请通过上方“路径”切换本地仓库。'}
+          </div>
+        ) : (
+          <>
+            {(activeTab === 'sessions' || activeTab === 'changes') && (
+              <CommitBox
+                message={commitMessage}
+                onChangeMessage={handleChangeMessage}
+                selectedCount={selectedList.length}
+                stagedCount={stagedFiles.length}
+                commitModeLabel={commitModeLabel}
+                commitRules={panelData.commitRules}
+                includeTrailer={panelData.prefs.includeSessionTrailer}
+                onToggleTrailer={(checked) => {
+                  void runPanelMutation(async () => {
+                    await callTool('app_update_prefs', { includeSessionTrailer: checked });
+                    return {
+                      nextPanel: {
+                        ...panelData,
+                        prefs: { ...panelData.prefs, includeSessionTrailer: checked },
+                      },
+                    };
+                  });
+                }}
+                busy={busy}
+                aiGenerating={aiGenerating}
+                onFastDraft={() => void handleFastDraft()}
+                onAiGenerate={() => void handleAiGenerate()}
+                onClear={() => handleChangeMessage('')}
+                onCommit={() => executeCommit(false)}
+                canCommit={canCommit}
+              />
+            )}
+
+            {activeTab === 'sessions' && (
+              <SessionsTab
+                sessions={panelData.sessions}
+                selectedFiles={selectedFiles}
+                busy={busy}
+                onToggleFile={handleToggleFile}
+                onSelectOnlySession={handleSelectOnlySession}
+                onStageSession={(group) => handleStageFiles(group.files.map((f) => f.path))}
+                onDraftForSession={handleDraftForSession}
+                onViewDiff={(f) => void handleViewFileDiff(f)}
+                onOpenFile={(p) => void handleOpenFileInEditor(p)}
+                onStageFile={(p, isStaged) =>
+                  isStaged ? handleUnstageFiles([p]) : handleStageFiles([p])
+                }
+                onDiscardFile={handleDiscardFile}
+                onReassignFile={handleReassignFile}
+              />
+            )}
+
+            {activeTab === 'changes' && (
+              <ChangesTab
+                files={panelData.repo.files}
+                busy={busy}
+                onStageFiles={(files) => handleStageFiles(files)}
+                onUnstageFiles={(files) => handleUnstageFiles(files)}
+                onStageAll={() => handleStageFiles([], true)}
+                onUnstageAll={() => handleUnstageFiles([], true)}
+                onDiscardFile={handleDiscardFile}
+                onViewDiff={(f, staged) => void handleViewFileDiff(f, staged)}
+                onOpenFile={(p) => void handleOpenFileInEditor(p)}
+                onCommitStaged={() => executeCommit(true)}
+                commitMessage={commitMessage}
+              />
+            )}
+
+            {activeTab === 'branches' && (
+              <BranchesTab
+                branches={panelData.branches}
+                stashes={panelData.stashes}
+                busy={busy}
+                onCheckoutBranch={(name) => {
+                  if (!currentRepoRoot) return;
+                  void runPanelMutation(async () => {
+                    const res = await callTool('git_branch', {
+                      repoPath: currentRepoRoot,
+                      action: 'checkout',
+                      name,
+                    });
+                    const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+                    return { successMsg: `已切换到分支 ${name}`, nextPanel: sc?.panelData };
+                  });
+                }}
+                onCreateBranch={(name) => {
+                  if (!currentRepoRoot) return;
+                  void runPanelMutation(async () => {
+                    const res = await callTool('git_branch', {
+                      repoPath: currentRepoRoot,
+                      action: 'create',
+                      name,
+                    });
+                    const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+                    return { successMsg: `已创建并切换到分支 ${name}`, nextPanel: sc?.panelData };
+                  });
+                }}
+                onPushStash={(msg) => {
+                  if (!currentRepoRoot) return;
+                  void runPanelMutation(async () => {
+                    const res = await callTool('git_stash', {
+                      repoPath: currentRepoRoot,
+                      action: 'push',
+                      message: msg || undefined,
+                      includeUntracked: true,
+                    });
+                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+                    return { successMsg: sc?.message || '已创建 Stash', nextPanel: sc?.panelData };
+                  });
+                }}
+                onPopStash={(ref) => {
+                  if (!currentRepoRoot) return;
+                  void runPanelMutation(async () => {
+                    const res = await callTool('git_stash', {
+                      repoPath: currentRepoRoot,
+                      action: 'pop',
+                      ref,
+                    });
+                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+                    return { successMsg: sc?.message || `已弹出 ${ref}`, nextPanel: sc?.panelData };
+                  });
+                }}
+                onDropStash={(ref) => {
+                  if (!currentRepoRoot) return;
+                  void runPanelMutation(async () => {
+                    const res = await callTool('git_stash', {
+                      repoPath: currentRepoRoot,
+                      action: 'drop',
+                      ref,
+                    });
+                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+                    return { successMsg: sc?.message || `已删除 ${ref}`, nextPanel: sc?.panelData };
+                  });
+                }}
+              />
+            )}
+
+            {activeTab === 'history' && (
+              <HistoryTab
+                logs={panelData.logs}
+                busy={busy}
+                onInspectCommit={(entry) => void handleInspectCommit(entry)}
+              />
+            )}
+          </>
+        )}
+      </main>
+
+      {diffDrawer && (
+        <DiffDrawer
+          title={diffDrawer.title}
+          diffText={diffDrawer.diffText}
+          loading={diffDrawer.loading}
+          canToggleStaged={Boolean(diffDrawer.filePath)}
+          stagedMode={diffDrawer.stagedMode}
+          onToggleStaged={
+            diffDrawer.filePath
+              ? (nextStaged) => {
+                  const target = panelData?.repo?.files.find((f) => f.path === diffDrawer.filePath);
+                  if (target) void handleViewFileDiff(target, nextStaged);
+                }
+              : undefined
+          }
+          onOpenFile={
+            diffDrawer.filePath ? () => void handleOpenFileInEditor(diffDrawer.filePath!) : undefined
+          }
+          onClose={() => setDiffDrawer(null)}
+        />
+      )}
+
+      {toast && (
+        <div className={`toast ${toast.type}`} role="status">
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => setToast(null)}
+            style={{ color: 'inherit' }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

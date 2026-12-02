@@ -1,0 +1,825 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  BranchInfo,
+  CommitLogEntry,
+  GitFileEntry,
+  GitRepoSummary,
+  StashEntry,
+} from './types.js';
+
+const GIT_MAX_BUFFER = 16 * 1024 * 1024;
+const DEFAULT_DIFF_MAX_BYTES = 120 * 1024;
+const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
+export interface GitExecOptions {
+  input?: string;
+  maxBuffer?: number;
+}
+
+export interface GitExecResult {
+  stdout: string;
+  stderr: string;
+}
+
+/**
+ * Normalize a relative repository path to forward-slash POSIX form.
+ */
+export function toPosixRelPath(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+/**
+ * Ensure a relative or absolute path resolves strictly inside repoRoot (excluding .git internals).
+ */
+export function assertPathInsideRepo(repoRoot: string, targetPath: string): { absPath: string; relPath: string } {
+  const realRoot = fs.realpathSync(repoRoot);
+  const candidate = path.isAbsolute(targetPath)
+    ? path.resolve(targetPath)
+    : path.resolve(realRoot, targetPath);
+
+  const normalizedRel = path.relative(realRoot, candidate);
+  if (
+    !normalizedRel ||
+    normalizedRel === '.' ||
+    normalizedRel.startsWith('..') ||
+    path.isAbsolute(normalizedRel)
+  ) {
+    throw new Error(`路径越界：${targetPath} 不在仓库 ${repoRoot} 内`);
+  }
+
+  const parts = toPosixRelPath(normalizedRel).split('/');
+  if (parts[0] === '.git') {
+    throw new Error(`不允许直接操作 .git 内部路径：${targetPath}`);
+  }
+
+  // If the file or its parent exists, also check realpath to prevent symlink escapes.
+  if (fs.existsSync(candidate)) {
+    const realCandidate = fs.realpathSync(candidate);
+    const realRel = path.relative(realRoot, realCandidate);
+    if (realRel.startsWith('..') || path.isAbsolute(realRel)) {
+      throw new Error(`符号链接越界：${targetPath} 指向仓库外部`);
+    }
+  } else {
+    const parent = path.dirname(candidate);
+    if (fs.existsSync(parent)) {
+      const realParent = fs.realpathSync(parent);
+      const parentRel = path.relative(realRoot, realParent);
+      if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+        throw new Error(`父目录符号链接越界：${targetPath}`);
+      }
+    }
+  }
+
+  return {
+    absPath: candidate,
+    relPath: toPosixRelPath(normalizedRel),
+  };
+}
+
+/**
+ * Execute git safely via spawn with argument array (no shell interpolation) and explicit stdin handling.
+ */
+export async function runGit(
+  cwd: string,
+  args: string[],
+  opts: GitExecOptions = {},
+): Promise<GitExecResult> {
+  const fullArgs = ['-c', 'core.quotepath=false', ...args];
+  const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
+
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', fullArgs, {
+      cwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        LC_ALL: 'C',
+      },
+    });
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`git ${args[0] ?? ''} 失败: ${message}`));
+    };
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        child.kill('SIGKILL');
+        fail(`输出超过最大缓冲 (${maxBuffer} bytes)`);
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        child.kill('SIGKILL');
+        fail(`输出超过最大缓冲 (${maxBuffer} bytes)`);
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.on('error', (err) => {
+      fail(err.message || 'Failed to spawn git');
+    });
+
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const detail = (stderr || stdout || `exit code ${code}`).trim();
+        reject(new Error(`git ${args[0] ?? ''} 失败: ${detail}`));
+      }
+    });
+
+    if (opts.input !== undefined) {
+      child.stdin.end(opts.input, 'utf8');
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+/**
+ * Resolve the Git repository root from any directory or file path.
+ */
+export async function findRepoRoot(inputPath?: string): Promise<string | null> {
+  if (!inputPath || !inputPath.trim()) return null;
+  let dir = path.resolve(inputPath.trim());
+  try {
+    if (fs.existsSync(dir) && fs.statSync(dir).isFile()) {
+      dir = path.dirname(dir);
+    }
+  } catch {
+    return null;
+  }
+
+  while (!fs.existsSync(dir)) {
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+
+  try {
+    const { stdout } = await runGit(dir, ['rev-parse', '--show-toplevel']);
+    const root = stdout.trim();
+    return root ? fs.realpathSync(root) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function hasHeadCommit(repoRoot: string): Promise<boolean> {
+  try {
+    await runGit(repoRoot, ['rev-parse', '--verify', 'HEAD']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function parseBranchHeader(headerLine: string): {
+  branch: string;
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  isInitialCommit: boolean;
+  isDetached: boolean;
+} {
+  const body = headerLine.startsWith('## ') ? headerLine.slice(3) : headerLine;
+
+  if (body.startsWith('No commits yet on ')) {
+    return {
+      branch: body.slice('No commits yet on '.length).trim() || 'main',
+      ahead: 0,
+      behind: 0,
+      isInitialCommit: true,
+      isDetached: false,
+    };
+  }
+
+  if (body.startsWith('Initial commit on ')) {
+    return {
+      branch: body.slice('Initial commit on '.length).trim() || 'main',
+      ahead: 0,
+      behind: 0,
+      isInitialCommit: true,
+      isDetached: false,
+    };
+  }
+
+  if (body.startsWith('HEAD (no branch)')) {
+    return {
+      branch: 'HEAD (detached)',
+      ahead: 0,
+      behind: 0,
+      isInitialCommit: false,
+      isDetached: true,
+    };
+  }
+
+  let branchPart = body;
+  let ahead = 0;
+  let behind = 0;
+
+  const bracketMatch = body.match(/^(.*?)\s+\[(.+)\]$/);
+  if (bracketMatch) {
+    branchPart = bracketMatch[1];
+    const meta = bracketMatch[2];
+    const aheadMatch = meta.match(/ahead (\d+)/);
+    const behindMatch = meta.match(/behind (\d+)/);
+    if (aheadMatch) ahead = Number(aheadMatch[1]);
+    if (behindMatch) behind = Number(behindMatch[1]);
+  }
+
+  const dotsIdx = branchPart.indexOf('...');
+  if (dotsIdx !== -1) {
+    return {
+      branch: branchPart.slice(0, dotsIdx),
+      upstream: branchPart.slice(dotsIdx + 3),
+      ahead,
+      behind,
+      isInitialCommit: false,
+      isDetached: false,
+    };
+  }
+
+  return {
+    branch: branchPart.trim() || 'HEAD',
+    ahead,
+    behind,
+    isInitialCommit: false,
+    isDetached: false,
+  };
+}
+
+/**
+ * Parse git status --porcelain=v1 -b -uall -z output cleanly.
+ */
+export async function getRepoStatus(repoRoot: string): Promise<GitRepoSummary> {
+  const { stdout } = await runGit(repoRoot, ['status', '--porcelain=v1', '-b', '-uall', '-z']);
+  const tokens = stdout.split('\0');
+  const branchToken = tokens[0] ?? '## HEAD';
+  const branchInfo = parseBranchHeader(branchToken);
+  const files: GitFileEntry[] = [];
+
+  for (let i = 1; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token || token.length < 4) continue;
+
+    const indexStatus = token[0];
+    const workTreeStatus = token[1];
+    const statusCode = `${indexStatus}${workTreeStatus}`;
+    const filePath = toPosixRelPath(token.slice(3));
+
+    let origPath: string | undefined;
+    if (indexStatus === 'R' || indexStatus === 'C' || workTreeStatus === 'R' || workTreeStatus === 'C') {
+      const next = tokens[i + 1];
+      if (next) {
+        origPath = toPosixRelPath(next);
+        i += 1;
+      }
+    }
+
+    const untracked = statusCode === '??';
+    const conflicted = CONFLICT_CODES.has(statusCode);
+    const staged = !untracked && !conflicted && indexStatus !== ' ';
+    const unstaged = !untracked && !conflicted && workTreeStatus !== ' ';
+
+    files.push({
+      path: filePath,
+      origPath,
+      indexStatus,
+      workTreeStatus,
+      staged,
+      unstaged,
+      untracked,
+      conflicted,
+      statusCode: untracked ? '?' : statusCode.trim() || statusCode,
+    });
+  }
+
+  let isInitialCommit = branchInfo.isInitialCommit;
+  if (!isInitialCommit) {
+    isInitialCommit = !(await hasHeadCommit(repoRoot));
+  }
+
+  return {
+    repoRoot,
+    repoName: path.basename(repoRoot),
+    branch: branchInfo.branch,
+    upstream: branchInfo.upstream,
+    ahead: branchInfo.ahead,
+    behind: branchInfo.behind,
+    isInitialCommit,
+    isDetached: branchInfo.isDetached,
+    hasConflicts: files.some((f) => f.conflicted),
+    files,
+  };
+}
+
+function truncateDiff(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.byteLength <= maxBytes) return text;
+  const sliced = buf.subarray(0, maxBytes).toString('utf8');
+  const lastNewline = sliced.lastIndexOf('\n');
+  const safeSlice = lastNewline > maxBytes * 0.5 ? sliced.slice(0, lastNewline) : sliced;
+  const kb = (buf.byteLength / 1024).toFixed(1);
+  return `${safeSlice}\n\n... [Diff 已截断：原始总大小 ${kb} KB，已保留前 ${(maxBytes / 1024).toFixed(0)} KB] ...`;
+}
+
+function buildUntrackedDiff(repoRoot: string, relPath: string, maxBytes: number): string {
+  const { absPath } = assertPathInsideRepo(repoRoot, relPath);
+  if (!fs.existsSync(absPath)) {
+    return `--- /dev/null\n+++ b/${relPath}\n(文件已不存在)`;
+  }
+  const stat = fs.statSync(absPath);
+  if (stat.isDirectory()) {
+    return `diff --git a/${relPath} b/${relPath}\n(目录：${relPath})`;
+  }
+  const maxRead = Math.min(stat.size, maxBytes * 2);
+  const fd = fs.openSync(absPath, 'r');
+  try {
+    const buffer = Buffer.alloc(maxRead);
+    const bytesRead = fs.readSync(fd, buffer, 0, maxRead, 0);
+    const sample = buffer.subarray(0, Math.min(bytesRead, 4096));
+    if (sample.includes(0)) {
+      return `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary file ${relPath} (${stat.size} bytes)`;
+    }
+    const content = buffer.subarray(0, bytesRead).toString('utf8');
+    const lines = content.split(/\r?\n/);
+    if (lines.length > 0 && lines[lines.length - 1] === '') {
+      lines.pop();
+    }
+    const body = lines.map((l) => `+${l}`).join('\n');
+    const header = `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\n--- /dev/null\n+++ b/${relPath}\n@@ -0,0 +1,${Math.max(lines.length, 1)} @@\n`;
+    return truncateDiff(`${header}${body}`, maxBytes);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export async function getFileDiff(
+  repoRoot: string,
+  filePath: string,
+  opts: { staged?: boolean; maxBytes?: number } = {},
+): Promise<string> {
+  const maxBytes = opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES;
+  const { relPath } = assertPathInsideRepo(repoRoot, filePath);
+  const status = await getRepoStatus(repoRoot);
+  const entry = status.files.find((f) => f.path === relPath);
+
+  if (entry?.untracked && !opts.staged) {
+    return buildUntrackedDiff(repoRoot, relPath, maxBytes);
+  }
+
+  if (opts.staged) {
+    const { stdout } = await runGit(repoRoot, ['diff', '--cached', '--', relPath]);
+    if (stdout.trim()) return truncateDiff(stdout, maxBytes);
+    return '(该文件在暂存区无差异)';
+  }
+
+  // Prefer unstaged diff; if none (e.g. only staged), fall back to cached diff.
+  const { stdout: workingDiff } = await runGit(repoRoot, ['diff', '--', relPath]);
+  if (workingDiff.trim()) {
+    return truncateDiff(workingDiff, maxBytes);
+  }
+
+  const { stdout: cachedDiff } = await runGit(repoRoot, ['diff', '--cached', '--', relPath]);
+  if (cachedDiff.trim()) {
+    return truncateDiff(cachedDiff, maxBytes);
+  }
+
+  if (entry?.untracked) {
+    return buildUntrackedDiff(repoRoot, relPath, maxBytes);
+  }
+
+  return '(未检测到文本差异)';
+}
+
+export async function getFilesCombinedDiff(
+  repoRoot: string,
+  files: string[],
+  maxBytes = 32 * 1024,
+): Promise<string> {
+  const chunks: string[] = [];
+  let usedBytes = 0;
+
+  for (const file of files) {
+    if (usedBytes >= maxBytes) {
+      chunks.push(`\n... [剩余文件 diff 已省略，共 ${files.length} 个文件] ...`);
+      break;
+    }
+    const perFileLimit = Math.max(2048, Math.min(8192, maxBytes - usedBytes));
+    const diff = await getFileDiff(repoRoot, file, { maxBytes: perFileLimit });
+    chunks.push(diff);
+    usedBytes += Buffer.byteLength(diff, 'utf8');
+  }
+
+  return truncateDiff(chunks.join('\n\n'), maxBytes);
+}
+
+function validateFileList(repoRoot: string, files: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const f of files) {
+    const { relPath } = assertPathInsideRepo(repoRoot, f);
+    if (!seen.has(relPath)) {
+      seen.add(relPath);
+      result.push(relPath);
+    }
+  }
+  return result;
+}
+
+export async function stageFiles(repoRoot: string, files: string[]): Promise<void> {
+  const valid = validateFileList(repoRoot, files);
+  if (valid.length === 0) return;
+  await runGit(repoRoot, ['add', '-A', '--', ...valid]);
+}
+
+export async function stageAll(repoRoot: string): Promise<void> {
+  await runGit(repoRoot, ['add', '-A']);
+}
+
+export async function unstageFiles(repoRoot: string, files: string[]): Promise<void> {
+  const valid = validateFileList(repoRoot, files);
+  if (valid.length === 0) return;
+  const hasHead = await hasHeadCommit(repoRoot);
+  if (hasHead) {
+    await runGit(repoRoot, ['reset', '-q', 'HEAD', '--', ...valid]);
+  } else {
+    await runGit(repoRoot, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...valid]);
+  }
+}
+
+export async function unstageAll(repoRoot: string): Promise<void> {
+  const hasHead = await hasHeadCommit(repoRoot);
+  if (hasHead) {
+    await runGit(repoRoot, ['reset', '-q', 'HEAD']);
+  } else {
+    await runGit(repoRoot, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '.']);
+  }
+}
+
+export async function discardFiles(repoRoot: string, files: string[]): Promise<void> {
+  const valid = validateFileList(repoRoot, files);
+  if (valid.length === 0) return;
+
+  const status = await getRepoStatus(repoRoot);
+  const entryMap = new Map(status.files.map((f) => [f.path, f]));
+  const hasHead = await hasHeadCommit(repoRoot);
+
+  const untrackedOrNew: string[] = [];
+  const trackedRestore: string[] = [];
+
+  for (const relPath of valid) {
+    const entry = entryMap.get(relPath);
+    if (!entry) continue;
+
+    if (entry.untracked) {
+      untrackedOrNew.push(relPath);
+      continue;
+    }
+
+    if (entry.indexStatus === 'A' || !hasHead) {
+      untrackedOrNew.push(relPath);
+      continue;
+    }
+
+    if (entry.origPath) {
+      // Handle renamed/copied files cleanly.
+      await runGit(repoRoot, ['reset', '-q', 'HEAD', '--', entry.origPath, relPath]);
+      await runGit(repoRoot, ['checkout', 'HEAD', '--', entry.origPath]);
+      const { absPath } = assertPathInsideRepo(repoRoot, relPath);
+      fs.rmSync(absPath, { recursive: true, force: true });
+      continue;
+    }
+
+    trackedRestore.push(relPath);
+  }
+
+  if (untrackedOrNew.length > 0) {
+    // Unstage newly added entries first if any.
+    await runGit(repoRoot, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...untrackedOrNew]);
+    for (const relPath of untrackedOrNew) {
+      const { absPath } = assertPathInsideRepo(repoRoot, relPath);
+      fs.rmSync(absPath, { recursive: true, force: true });
+    }
+  }
+
+  if (trackedRestore.length > 0) {
+    await runGit(repoRoot, ['checkout', 'HEAD', '--', ...trackedRestore]);
+  }
+}
+
+function appendSessionTrailer(message: string, sessionTrailer?: string): string {
+  const trimmed = message.trim();
+  if (!sessionTrailer || !sessionTrailer.trim()) {
+    return trimmed;
+  }
+  if (/^Antigravity-Session:/im.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed}\n\nAntigravity-Session: ${sessionTrailer.trim()}`;
+}
+
+export interface CommitResult {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  committedFiles: string[];
+}
+
+/**
+ * Commit changes, optionally isolated strictly to a specific file list
+ * without accidentally committing unrelated staged changes.
+ */
+export async function commitFiles(
+  repoRoot: string,
+  opts: {
+    message: string;
+    files?: string[];
+    stageAll?: boolean;
+    amend?: boolean;
+    sessionTrailer?: string;
+  },
+): Promise<CommitResult> {
+  const rawMessage = opts.message?.trim();
+  if (!rawMessage) {
+    throw new Error('Commit message 不能为空');
+  }
+  const finalMessage = appendSessionTrailer(rawMessage, opts.sessionTrailer);
+
+  const requestedFiles = opts.files && opts.files.length > 0 ? validateFileList(repoRoot, opts.files) : [];
+
+  if (requestedFiles.length > 0) {
+    const status = await getRepoStatus(repoRoot);
+    const entryMap = new Map(status.files.map((f) => [f.path, f]));
+    const targetSet = new Set(requestedFiles);
+
+    const activeTargets = requestedFiles.filter((f) => entryMap.has(f));
+    if (activeTargets.length === 0) {
+      throw new Error('指定的文件当前没有未提交改动');
+    }
+
+    const untrackedTargets = activeTargets.filter((f) => entryMap.get(f)?.untracked);
+    const otherStaged = status.files
+      .filter((f) => f.staged && !targetSet.has(f.path))
+      .map((f) => f.path);
+
+    const hasHead = await hasHeadCommit(repoRoot);
+
+    if (!hasHead) {
+      // Unborn HEAD does not support `git commit --only`. Temporarily unstage unrelated files.
+      if (otherStaged.length > 0) {
+        await unstageFiles(repoRoot, otherStaged);
+      }
+      try {
+        await runGit(repoRoot, ['add', '-A', '--', ...activeTargets]);
+        await runGit(repoRoot, ['commit', '-F', '-'], { input: `${finalMessage}\n` });
+      } finally {
+        if (otherStaged.length > 0) {
+          await runGit(repoRoot, ['add', '-A', '--', ...otherStaged]).catch(() => undefined);
+        }
+      }
+    } else {
+      // Stage untracked targets first so `git commit --only` can include them while keeping otherStaged intact.
+      if (untrackedTargets.length > 0) {
+        await runGit(repoRoot, ['add', '-A', '--', ...untrackedTargets]);
+      }
+
+      // Include origPath for renamed targets so --only commits both sides of the rename cleanly.
+      const commitPaths = new Set<string>(activeTargets);
+      for (const f of activeTargets) {
+        const entry = entryMap.get(f);
+        if (entry?.origPath) commitPaths.add(entry.origPath);
+      }
+
+      try {
+        const commitArgs = ['commit', '--only'];
+        if (opts.amend) commitArgs.push('--amend');
+        commitArgs.push('-F', '-', '--', ...commitPaths);
+        await runGit(repoRoot, commitArgs, { input: `${finalMessage}\n` });
+      } catch (err) {
+        if (untrackedTargets.length > 0) {
+          await unstageFiles(repoRoot, untrackedTargets).catch(() => undefined);
+        }
+        throw err;
+      }
+    }
+
+    const { stdout: headHash } = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+    const { stdout: shortHash } = await runGit(repoRoot, ['rev-parse', '--short', 'HEAD']);
+    return {
+      hash: headHash.trim(),
+      shortHash: shortHash.trim(),
+      subject: finalMessage.split(/\r?\n/)[0] ?? '',
+      committedFiles: activeTargets,
+    };
+  }
+
+  // Whole-index or stageAll commit
+  if (opts.stageAll) {
+    await stageAll(repoRoot);
+  }
+
+  const statusBefore = await getRepoStatus(repoRoot);
+  const stagedFiles = statusBefore.files.filter((f) => f.staged).map((f) => f.path);
+  if (stagedFiles.length === 0 && !opts.amend) {
+    throw new Error('暂存区为空，没有可提交的文件（请先暂存文件或勾选 stageAll）');
+  }
+
+  const commitArgs = ['commit'];
+  if (opts.amend) commitArgs.push('--amend');
+  commitArgs.push('-F', '-');
+  await runGit(repoRoot, commitArgs, { input: `${finalMessage}\n` });
+
+  const { stdout: headHash } = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+  const { stdout: shortHash } = await runGit(repoRoot, ['rev-parse', '--short', 'HEAD']);
+  return {
+    hash: headHash.trim(),
+    shortHash: shortHash.trim(),
+    subject: finalMessage.split(/\r?\n/)[0] ?? '',
+    committedFiles: stagedFiles,
+  };
+}
+
+export async function listBranches(repoRoot: string): Promise<BranchInfo[]> {
+  const hasHead = await hasHeadCommit(repoRoot);
+  if (!hasHead) {
+    const status = await getRepoStatus(repoRoot);
+    return [
+      {
+        name: status.branch,
+        current: true,
+        remote: false,
+      },
+    ];
+  }
+
+  const format = '%(HEAD)%1f%(refname:short)%1f%(refname)%1f%(upstream:short)%1f%(contents:subject)';
+  const { stdout } = await runGit(repoRoot, [
+    'for-each-ref',
+    `--format=${format}`,
+    '--sort=-committerdate',
+    'refs/heads',
+    'refs/remotes',
+  ]);
+
+  const branches: BranchInfo[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [headMark, shortName, fullRef, upstream, subject] = line.split('\x1f');
+    if (shortName.endsWith('/HEAD')) continue;
+    branches.push({
+      name: shortName,
+      current: headMark === '*',
+      remote: fullRef?.startsWith('refs/remotes/') ?? false,
+      upstream: upstream || undefined,
+      lastCommitSubject: subject || undefined,
+    });
+  }
+  return branches;
+}
+
+export async function checkoutBranch(repoRoot: string, name: string, create = false): Promise<void> {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('分支名称不能为空');
+  if (create) {
+    await runGit(repoRoot, ['checkout', '-b', trimmed]);
+  } else {
+    await runGit(repoRoot, ['checkout', trimmed]);
+  }
+}
+
+export async function listStashes(repoRoot: string): Promise<StashEntry[]> {
+  const hasHead = await hasHeadCommit(repoRoot);
+  if (!hasHead) return [];
+  const { stdout } = await runGit(repoRoot, [
+    'stash',
+    'list',
+    '--date=relative',
+    '--format=%gd%x1f%gs%x1f%cd',
+  ]);
+
+  const entries: StashEntry[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [ref, msg, date] = line.split('\x1f');
+    const idxMatch = ref.match(/stash@\{(\d+)\}/);
+    const branchMatch = msg?.match(/^(?:WIP on|On) ([^:]+):\s*(.*)$/);
+    entries.push({
+      ref,
+      index: idxMatch ? Number(idxMatch[1]) : entries.length,
+      branch: branchMatch?.[1],
+      message: branchMatch?.[2] || msg || '',
+      date: date || undefined,
+    });
+  }
+  return entries;
+}
+
+export async function pushStash(
+  repoRoot: string,
+  message?: string,
+  includeUntracked = true,
+): Promise<string> {
+  const args = ['stash', 'push'];
+  if (includeUntracked) args.push('-u');
+  if (message?.trim()) args.push('-m', message.trim());
+  const { stdout } = await runGit(repoRoot, args);
+  return stdout.trim() || '已创建 Stash';
+}
+
+export async function popStash(repoRoot: string, ref = 'stash@{0}'): Promise<string> {
+  const { stdout } = await runGit(repoRoot, ['stash', 'pop', ref]);
+  return stdout.trim() || `已应用并移除 ${ref}`;
+}
+
+export async function dropStash(repoRoot: string, ref: string): Promise<string> {
+  if (!/^stash@\{\d+\}$/.test(ref)) {
+    throw new Error(`无效的 stash 引用：${ref}`);
+  }
+  const { stdout } = await runGit(repoRoot, ['stash', 'drop', ref]);
+  return stdout.trim() || `已删除 ${ref}`;
+}
+
+export async function getLog(repoRoot: string, limit = 25): Promise<CommitLogEntry[]> {
+  const hasHead = await hasHeadCommit(repoRoot);
+  if (!hasHead) return [];
+  const bounded = Math.max(1, Math.min(limit, 100));
+  const { stdout } = await runGit(repoRoot, [
+    'log',
+    `-n`,
+    String(bounded),
+    '--date=relative',
+    '--format=%H%x1f%h%x1f%an%x1f%cd%x1f%s%x1f%b%x1e',
+  ]);
+
+  const entries: CommitLogEntry[] = [];
+  for (const record of stdout.split('\x1e')) {
+    const trimmed = record.trim();
+    if (!trimmed) continue;
+    const [hash, shortHash, author, date, subject, body = ''] = trimmed.split('\x1f');
+    const sessionMatch = body.match(/Antigravity-Session:\s*([^\s\r\n]+)/i);
+    entries.push({
+      hash,
+      shortHash,
+      author,
+      date,
+      subject,
+      body: body.trim(),
+      sessionId: sessionMatch?.[1],
+    });
+  }
+  return entries;
+}
+
+export async function getCommitDetail(
+  repoRoot: string,
+  hash: string,
+  maxBytes = DEFAULT_DIFF_MAX_BYTES,
+): Promise<string> {
+  if (!/^[0-9a-fA-F]{4,40}$/.test(hash.trim())) {
+    throw new Error(`无效的 commit hash：${hash}`);
+  }
+  const { stdout } = await runGit(repoRoot, ['show', '--stat', '--patch', hash.trim()]);
+  return truncateDiff(stdout, maxBytes);
+}
+
+export async function fetchRemote(repoRoot: string): Promise<string> {
+  const { stdout, stderr } = await runGit(repoRoot, ['fetch', '--all', '--prune']);
+  return (stdout || stderr || 'Fetch 完成').trim();
+}
+
+export async function pullRemote(repoRoot: string): Promise<string> {
+  const { stdout, stderr } = await runGit(repoRoot, ['pull']);
+  return (stdout || stderr || 'Pull 完成').trim();
+}
+
+export async function pushRemote(repoRoot: string, setUpstream = false): Promise<string> {
+  const args = ['push'];
+  if (setUpstream) {
+    const status = await getRepoStatus(repoRoot);
+    args.push('-u', 'origin', status.branch);
+  }
+  const { stdout, stderr } = await runGit(repoRoot, args);
+  return (stdout || stderr || 'Push 完成').trim();
+}
