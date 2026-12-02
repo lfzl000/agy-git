@@ -3,7 +3,7 @@
 `agy-git` 是一个面向 **Google Antigravity** 的 TypeScript 插件，集成了 **MCP Server + Lifecycle Hooks + Skill/Rules + MCP App 侧边栏可视化 UI**，提供：
 
 - **基础 Git 操作**：Status、Unified Diff、Stage / Unstage、Discard、Commit、Branch 切换/创建、Stash 管理、Fetch / Pull / Push 与 Commit 历史查看。
-- **按项目 `AGENTS.md` 自动生成 Commit**：自动自目标文件目录向上发现项目的 `AGENTS.md`、`GEMINI.md` 与 `.agents/rules/*.md`，支持侧边栏**⚡ 快速草稿**（本地规则即时生成）和**🤖 AI 生成**（驱动当前会话模型深度阅读规范与 Diff 并回填草稿框）。
+- **按项目规范自动生成 Commit**：自动自目标文件目录向上发现项目的 `AGENTS.md`、`GEMINI.md`、`CLAUDE.md`、`.agents/rules/*.md`、`.gemini/rules/*.md`、`.cursor/rules/*.{md,mdc}`、`.cursorrules`、`.github/COMMIT_CONVENTION.md` 及 Git `commit.template`，支持侧边栏**⚡ 快速草稿**（本地结构化解析模板、类型枚举、Scope 与长度约束即时生成）和**🤖 AI 生成**（发送到当前会话并由最快模型 `flash_lite` 子代理深度阅读规范与 Diff 后回填草稿框）。
 - **按会话（Conversation）追踪与隔离提交**：
   - 通过 `hooks.json` 的 `SessionStart`、`PreInvocation`、`PostToolUse` 自动追踪每个会话修改的文件（同时支持显式文件编辑工具与 `run_command` 前后工作区快照增量捕获）。
   - 提交单个会话时使用 `git commit --only`（以及对初始提交的暂存区安全保护），**不会误提交暂存区中其他无关文件**。

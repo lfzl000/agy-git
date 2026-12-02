@@ -4,6 +4,7 @@ import type { GitFileEntry } from '../../shared/types';
 export interface ChangesTabProps {
   files: GitFileEntry[];
   busy: boolean;
+  aiGenerating?: boolean;
   onStageFiles: (paths: string[]) => void;
   onUnstageFiles: (paths: string[]) => void;
   onStageAll: () => void;
@@ -24,6 +25,7 @@ function splitPath(relPath: string): { name: string; dir: string } {
 export function ChangesTab({
   files,
   busy,
+  aiGenerating = false,
   onStageFiles,
   onUnstageFiles,
   onStageAll,
@@ -104,10 +106,14 @@ export function ChangesTab({
               <>
                 <button
                   type="button"
-                  className="btn btn-xs btn-primary"
+                  className="btn btn-xs"
                   onClick={onCommitStaged}
-                  disabled={busy || !commitMessage.trim()}
-                  title={!commitMessage.trim() ? '请先在顶部输入 Commit message' : '仅提交已暂存区'}
+                  disabled={busy || aiGenerating}
+                  title={
+                    !commitMessage.trim()
+                      ? 'Commit 为空时将自动 AI 生成并提交暂存区'
+                      : '仅提交已暂存区'
+                  }
                 >
                   提交暂存区
                 </button>

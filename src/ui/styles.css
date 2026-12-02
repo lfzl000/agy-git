@@ -235,6 +235,27 @@ body,
   background: var(--text-info);
 }
 
+.btn-commit-primary {
+  width: 100%;
+  padding: 9px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--text-info);
+  border: 1px solid var(--text-info);
+  color: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+.btn-commit-primary:hover:not(:disabled) {
+  opacity: 0.93;
+  background: var(--text-info);
+}
+
+.btn-commit-primary:disabled {
+  box-shadow: none;
+}
+
 .btn-ai {
   background: var(--bg-info);
   border-color: transparent;
@@ -422,18 +443,19 @@ body,
   outline: none;
 }
 
-.commit-footer {
+.commit-secondary-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
+  padding-top: 2px;
 }
 
-.commit-actions {
+.commit-secondary-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 

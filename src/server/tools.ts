@@ -924,18 +924,40 @@ export async function handleToolCall(
     }
 
     if (name === 'app_generate_fast_draft') {
-      const sessionId = typeof rawArgs.sessionId === 'string' ? rawArgs.sessionId : undefined;
+      const sessionId = typeof rawArgs.sessionId === 'string' ? rawArgs.sessionId.trim() : undefined;
       const explicitFiles = Array.isArray(rawArgs.files)
-        ? rawArgs.files.filter((x): x is string => typeof x === 'string')
+        ? rawArgs.files.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
         : [];
       const status = await getRepoStatus(repoRoot);
+      const activeConvId = getActiveConversationId(store, undefined, ctx);
       const groups = await store.buildSessionGroups(
         repoRoot,
         status.files,
-        getActiveConversationId(store),
+        activeConvId,
         (id) => fetchConversationTitle(id),
       );
-      const group = sessionId ? groups.find((g) => g.conversationId === sessionId) : groups[0];
+
+      let group: SessionChangeGroup | undefined;
+      if (sessionId) {
+        group = groups.find((g) => g.conversationId === sessionId);
+      } else if (explicitFiles.length > 0) {
+        const matchingGroups = groups.filter(
+          (g) =>
+            !g.isUnassigned &&
+            explicitFiles.every((filePath) => g.files.some((f) => f.path === filePath)),
+        );
+        if (matchingGroups.length === 1) {
+          group = matchingGroups[0];
+        } else {
+          const currentGroup = matchingGroups.find((g) => g.isCurrent);
+          if (currentGroup) {
+            group = currentGroup;
+          }
+        }
+      } else {
+        group = groups.find((g) => g.isCurrent) ?? groups[0];
+      }
+
       const fileSet = new Set(
         explicitFiles.length > 0 ? explicitFiles : group ? group.files.map((f) => f.path) : status.files.map((f) => f.path),
       );
@@ -944,11 +966,12 @@ export async function handleToolCall(
       const draftMessage = generateRuleBasedDraft(selectedEntries, rules, {
         title: group && !group.isUnassigned ? group.title : undefined,
         userInput: group?.subtitle,
+        branch: status.branch,
       });
 
       const draft = {
         message: draftMessage,
-        targetSessionId: sessionId,
+        targetSessionId: sessionId ?? (group && !group.isUnassigned ? group.conversationId : undefined),
         files: Array.from(fileSet),
         updatedAt: new Date().toISOString(),
         source: 'rule' as const,

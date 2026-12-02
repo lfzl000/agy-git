@@ -12,6 +12,7 @@ export interface CommitBoxProps {
   onToggleTrailer: (checked: boolean) => void;
   busy: boolean;
   aiGenerating: boolean;
+  autoCommitting?: boolean;
   onFastDraft: () => void;
   onAiGenerate: () => void;
   onClear?: () => void;
@@ -30,6 +31,7 @@ export function CommitBox({
   onToggleTrailer,
   busy,
   aiGenerating,
+  autoCommitting = false,
   onFastDraft,
   onAiGenerate,
   onClear,
@@ -39,6 +41,24 @@ export function CommitBox({
   const [showRules, setShowRules] = useState(false);
   const firstLineLen = (message.split(/\r?\n/)[0] ?? '').length;
   const hasRuleFiles = Boolean(commitRules && commitRules.sourceFiles.length > 0);
+  const isMessageEmpty = !message.trim();
+
+  const primaryButtonText =
+    aiGenerating && autoCommitting
+      ? '🤖 AI 生成并提交中...'
+      : aiGenerating
+        ? '🤖 AI 生成草稿中...'
+        : !canCommit
+          ? '✓ 暂无可提交文件'
+          : isMessageEmpty
+            ? `✨ AI 生成并${commitModeLabel}`
+            : `✓ ${commitModeLabel}`;
+
+  const primaryButtonTitle = !canCommit
+    ? '请先勾选文件或暂存更改'
+    : isMessageEmpty
+      ? `已选 ${selectedCount} 个文件，已暂存 ${stagedCount} 个文件；Commit 为空时将自动触发 AI 生成并提交`
+      : `已选 ${selectedCount} 个文件，已暂存 ${stagedCount} 个文件（Cmd/Ctrl + Enter 提交）`;
 
   return (
     <section className="commit-card">
@@ -59,7 +79,7 @@ export function CommitBox({
             <button
               type="button"
               className="btn btn-xs btn-ghost"
-              disabled={busy}
+              disabled={busy || aiGenerating}
               title="清空 Commit 输入框与草稿"
               onClick={onClear}
             >
@@ -82,56 +102,57 @@ export function CommitBox({
 
       <textarea
         className="commit-textarea"
-        placeholder="输入 Commit message（Cmd/Ctrl + Enter 提交），或点击下方按 AGENTS.md 生成..."
+        placeholder="输入 Commit message（留空直接点击提交将自动 AI 生成并提交；Cmd/Ctrl + Enter）"
         value={message}
-        disabled={busy}
+        disabled={busy || aiGenerating}
         onChange={(e) => onChangeMessage(e.target.value)}
         onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canCommit && !busy) {
+          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canCommit && !busy && !aiGenerating) {
             e.preventDefault();
             onCommit();
           }
         }}
       />
 
-      <div className="commit-footer">
+      <button
+        type="button"
+        className="btn btn-commit-primary"
+        disabled={busy || aiGenerating || !canCommit}
+        title={primaryButtonTitle}
+        onClick={onCommit}
+      >
+        {primaryButtonText}
+      </button>
+
+      <div className="commit-secondary-bar">
         <label className="checkbox-label">
           <input
             type="checkbox"
             checked={includeTrailer}
-            disabled={busy}
+            disabled={busy || aiGenerating}
             onChange={(e) => onToggleTrailer(e.target.checked)}
           />
           <span>附带 Session Trailer</span>
         </label>
 
-        <div className="commit-actions">
+        <div className="commit-secondary-actions">
           <button
             type="button"
-            className="btn btn-sm"
-            disabled={busy}
-            title="根据 AGENTS.md 规则与会话上下文即时生成草稿"
+            className="btn btn-xs btn-ghost"
+            disabled={busy || aiGenerating}
+            title="根据项目规范与会话上下文即时生成本地草稿"
             onClick={onFastDraft}
           >
             ⚡ 快速草稿
           </button>
           <button
             type="button"
-            className="btn btn-sm btn-ai"
+            className="btn btn-xs btn-ghost"
             disabled={busy || aiGenerating}
-            title="后台调用最快模型读取 AGENTS.md 与 Diff 静默生成并回填（不占用当前对话）"
+            title="发送到当前会话并由最快模型 (flash_lite) 生成草稿并回填（不自动提交）"
             onClick={onAiGenerate}
           >
-            {aiGenerating ? '🤖 后台生成中...' : '🤖 AI 生成'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={busy || !canCommit}
-            title={`已选 ${selectedCount} 个文件，已暂存 ${stagedCount} 个文件`}
-            onClick={onCommit}
-          >
-            ✓ {commitModeLabel}
+            🤖 仅生成草稿
           </button>
         </div>
       </div>

@@ -57,13 +57,24 @@ export interface SessionChangeGroup {
   files: SessionFileEntry[];
 }
 
+export interface CommitFormatSpec {
+  template?: string;
+  allowedTypes?: string[];
+  scopeMode: 'required' | 'optional' | 'forbidden';
+  bodyMode: 'auto' | 'single-line';
+  subjectMaxLength?: number;
+  lowercaseSubject?: boolean;
+  noTrailingPeriod?: boolean;
+}
+
 export interface CommitRuleInfo {
   sourceFiles: string[];
   rawExcerpt: string;
-  detectedStyle: 'conventional' | 'gitmoji' | 'freeform';
+  detectedStyle: 'conventional' | 'gitmoji' | 'gitmoji-conventional' | 'custom' | 'freeform';
   language: 'zh' | 'en' | 'auto';
   allowSessionTrailer: boolean;
   hints: string[];
+  parsedFormat?: CommitFormatSpec;
 }
 
 export interface CommitDraft {

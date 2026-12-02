@@ -64,6 +64,8 @@ export default function App() {
   const pinnedRepoRef = useRef<string | null>(null);
   const lastRepoRootRef = useRef<string | null>(null);
   const lastAutoRefreshAtRef = useRef<number>(0);
+  const autoCommittingRef = useRef(false);
+  const aiJobIdRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
   const [canSendMessage, setCanSendMessage] = useState(false);
@@ -75,8 +77,14 @@ export default function App() {
   const [commitMessage, setCommitMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [autoCommitting, setAutoCommitting] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [diffDrawer, setDiffDrawer] = useState<DiffDrawerState | null>(null);
+
+  const updateAutoCommitting = useCallback((next: boolean) => {
+    autoCommittingRef.current = next;
+    setAutoCommitting(next);
+  }, []);
 
   const showToast = useCallback((type: ToastState['type'], text: string) => {
     setToast({ type, text });
@@ -134,7 +142,7 @@ export default function App() {
           lastDraftTimestampRef.current = next.draft.updatedAt;
           setCommitMessage(next.draft.message);
           dirtyMessageRef.current = false;
-          if (next.draft.source === 'ai') {
+          if (next.draft.source === 'ai' && !autoCommittingRef.current) {
             setAiGenerating(false);
           }
         }
@@ -173,8 +181,14 @@ export default function App() {
     };
 
     app.ontoolcancelled = () => {
+      aiJobIdRef.current += 1;
+      if (pollTimerRef.current !== null) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
       setBusy(false);
       setAiGenerating(false);
+      updateAutoCommitting(false);
     };
 
     app.onhostcontextchanged = (ctx) => {
@@ -213,6 +227,8 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      aiJobIdRef.current += 1;
+      autoCommittingRef.current = false;
       if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
       if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
     };
@@ -329,6 +345,13 @@ export default function App() {
   };
 
   const handleSelectRepo = (repoPath: string) => {
+    aiJobIdRef.current += 1;
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    setAiGenerating(false);
+    updateAutoCommitting(false);
     dirtyMessageRef.current = false;
     setCommitMessage('');
     setSelectedFiles(new Set());
@@ -450,119 +473,222 @@ export default function App() {
     }
   };
 
-  const handleAiGenerate = async () => {
+  const performCommit = useCallback(
+    async (
+      messageText: string,
+      opts: { files?: string[]; sessionId?: string } = {},
+    ) => {
+      const trimmed = messageText.trim();
+      if (!currentRepoRoot || !trimmed) return;
+      await runPanelMutation(async () => {
+        const res = await callTool('git_commit', {
+          repoPath: currentRepoRoot,
+          message: trimmed,
+          ...(opts.files && opts.files.length > 0 ? { files: opts.files } : {}),
+          ...(opts.files && opts.files.length > 0 && opts.sessionId
+            ? { sessionId: opts.sessionId }
+            : {}),
+          includeSessionTrailer: panelData?.prefs.includeSessionTrailer ?? true,
+        });
+        const sc = res.structuredContent as
+          | { commit?: { shortHash: string; subject: string }; panelData?: PanelData }
+          | undefined;
+        setCommitMessage('');
+        dirtyMessageRef.current = false;
+        setSelectedFiles(new Set());
+        lastDraftTimestampRef.current = null;
+        return {
+          successMsg: sc?.commit
+            ? `提交成功 [${sc.commit.shortHash}] ${sc.commit.subject}`
+            : '提交成功',
+          nextPanel: sc?.panelData,
+        };
+      });
+    },
+    [callTool, currentRepoRoot, panelData?.prefs.includeSessionTrailer, runPanelMutation],
+  );
+
+  const handleAiGenerate = async (opts?: {
+    autoCommit?: boolean;
+    filesOverride?: string[];
+    sessionIdOverride?: string;
+    commitOnlyStaged?: boolean;
+  }) => {
     const app = appRef.current;
     if (!app || !currentRepoRoot) return;
 
-    const files = Array.from(selectedFiles);
+    const jobId = ++aiJobIdRef.current;
+    const autoCommit = Boolean(opts?.autoCommit);
+    const contextFiles = opts?.filesOverride ?? Array.from(selectedFiles);
+    const targetSessionId =
+      opts && 'sessionIdOverride' in opts ? opts.sessionIdOverride : focusedSessionId;
+    const commitFiles = opts?.commitOnlyStaged
+      ? undefined
+      : contextFiles.length > 0
+        ? contextFiles
+        : undefined;
+    const commitSessionId = commitFiles ? targetSessionId : undefined;
+
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+
     setAiGenerating(true);
-    const prevUpdatedAt = panelData?.draft?.updatedAt ?? null;
+    updateAutoCommitting(autoCommit);
+    const prevUpdatedAt = panelData?.draft?.updatedAt ?? lastDraftTimestampRef.current ?? null;
 
     try {
-      // 1. Primary path: silent background generation via fastest model on MCP server (never touches chat box).
-      const directRes = await callTool('app_generate_ai_draft', {
-        repoPath: currentRepoRoot,
-        ...(focusedSessionId ? { sessionId: focusedSessionId } : {}),
-        ...(files.length > 0 ? { files } : {}),
-      });
-
-      const directSc = directRes.structuredContent as
-        | {
-            ok?: boolean;
-            draft?: CommitDraft;
-            model?: string;
-            needsBackgroundMessage?: boolean;
-            reason?: string;
-          }
-        | undefined;
-
-      if (directSc?.ok && directSc.draft?.message) {
-        lastDraftTimestampRef.current = directSc.draft.updatedAt;
-        setCommitMessage(directSc.draft.message);
-        dirtyMessageRef.current = false;
-        setAiGenerating(false);
-        showToast('success', `已由后台模型 (${directSc.model || 'fast'}) 生成并回填草稿`);
-        return;
-      }
-
-      // 2. Fallback path: if server cannot reach LS/API directly, use Antigravity silent background conversation.
-      if (directSc?.needsBackgroundMessage && canSendMessage) {
+      // 1. Conversation-bound views: send directly to the current conversation (never open a new session),
+      //    instructing it to delegate to the fastest flash_lite subagent.
+      if (canSendMessage) {
         const scopeHint =
-          files.length > 0
-            ? `目标文件：${files.join(', ')}`
-            : focusedSessionId
-              ? `目标会话 ID：${focusedSessionId}`
+          contextFiles.length > 0
+            ? `目标文件：${contextFiles.join(', ')}`
+            : targetSessionId
+              ? `目标会话 ID：${targetSessionId}`
               : '目标范围：当前会话或暂存区更改';
 
-        const bgRes = await app.sendMessage({
+        const sendRes = await app.sendMessage({
           role: 'user',
           content: [
             {
               type: 'text',
               text:
-                `请为仓库 ${currentRepoRoot} 生成符合项目 AGENTS.md 规范的 commit message 草稿（${scopeHint}）。\n` +
-                `请调用 agy-git 的 git_commit_context 读取规范与完整 diff，然后调用 set_commit_draft 填入草稿区（不要直接执行 git_commit）。`,
+                `请为仓库 ${currentRepoRoot} 生成符合项目规范的 commit message 草稿（${scopeHint}）。\n` +
+                `请优先使用最快的模型 \`flash_lite\` 完成此轻量任务：先通过 \`define_subagent\`（Name: "agy-git-commit-drafter"，EnableMCPTools: true，EnableWriteTools: false）创建子代理并调用 \`invoke_subagent\`（Model: "flash_lite"）执行（若当前环境不支持 subagent 则直接轻量执行）。\n` +
+                `执行步骤：调用 agy-git 的 \`git_commit_context\` 读取规范与完整 diff，严格按规范生成后调用 \`set_commit_draft\` 填入草稿区（不要直接执行 \`git_commit\`）。`,
             },
           ],
-          _meta: {
-            'com.google.antigravity/message': { target: 'new' },
-          },
-        } as unknown as Parameters<McpApp['sendMessage']>[0]);
+        });
 
-        if (bgRes.isError) {
-          throw new Error(directSc.reason || '后台 AI 任务发起失败');
+        if (aiJobIdRef.current !== jobId) return;
+
+        if (sendRes.isError) {
+          throw new Error('发送到当前会话失败');
         }
 
-        showToast('info', '正在后台静默生成 Commit 草稿，完成后自动回填...');
-
-        if (pollTimerRef.current !== null) {
-          window.clearInterval(pollTimerRef.current);
-        }
+        showToast(
+          'info',
+          autoCommit
+            ? 'Commit 为空，已发往当前会话（flash_lite）生成草稿，完成后自动提交...'
+            : '已发送到当前会话（使用最快模型 flash_lite），完成后自动回填...',
+        );
 
         let ticks = 0;
         pollTimerRef.current = window.setInterval(() => {
+          if (aiJobIdRef.current !== jobId) {
+            if (pollTimerRef.current !== null) {
+              window.clearInterval(pollTimerRef.current);
+              pollTimerRef.current = null;
+            }
+            return;
+          }
           ticks += 1;
           void (async () => {
             try {
               const refreshed = await callTool('app_refresh_state', {
                 repoPath: currentRepoRoot,
               });
+              if (aiJobIdRef.current !== jobId) return;
               const sc = refreshed.structuredContent as unknown as PanelData | undefined;
-              if (sc?.draft && sc.draft.source === 'ai' && sc.draft.updatedAt !== prevUpdatedAt) {
+              if (
+                sc?.draft &&
+                sc.draft.source === 'ai' &&
+                sc.draft.updatedAt !== prevUpdatedAt &&
+                sc.draft.message.trim()
+              ) {
+                if (pollTimerRef.current !== null) {
+                  window.clearInterval(pollTimerRef.current);
+                  pollTimerRef.current = null;
+                }
+                const generatedMessage = sc.draft.message.trim();
                 lastDraftTimestampRef.current = sc.draft.updatedAt;
                 setCommitMessage(sc.draft.message);
                 dirtyMessageRef.current = false;
                 setAiGenerating(false);
+                updateAutoCommitting(false);
                 setPanelData(sc);
-                showToast('success', '后台 AI 已生成 commit 草稿并回填');
-                if (pollTimerRef.current !== null) {
-                  window.clearInterval(pollTimerRef.current);
-                  pollTimerRef.current = null;
+                if (autoCommit) {
+                  showToast('info', 'AI 已生成提交信息，正在自动提交...');
+                  await performCommit(generatedMessage, {
+                    files: commitFiles,
+                    sessionId: commitSessionId,
+                  });
+                } else {
+                  showToast('success', 'AI 已生成 commit 草稿并回填');
                 }
                 return;
               }
             } catch {
               // Keep polling until timeout.
             }
-            if (ticks >= 60) {
+            if (ticks >= 60 && aiJobIdRef.current === jobId) {
               setAiGenerating(false);
+              updateAutoCommitting(false);
               if (pollTimerRef.current !== null) {
                 window.clearInterval(pollTimerRef.current);
                 pollTimerRef.current = null;
               }
-              showToast('error', '后台生成等待超时，请点击 ↻ 刷新或先使用 ⚡ 快速草稿');
+              showToast('error', '生成等待超时，请点击 ↻ 刷新或先使用 ⚡ 快速草稿');
             }
           })();
-        }, 2000);
+        }, 1500);
         return;
       }
 
-      // 3. Final graceful fallback: rule-based fast draft.
+      // 2. Global view without an owning conversation: run silent backend model (flash_lite / gemini-2.5-flash-lite).
+      const directRes = await callTool('app_generate_ai_draft', {
+        repoPath: currentRepoRoot,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        ...(contextFiles.length > 0 ? { files: contextFiles } : {}),
+      });
+      if (aiJobIdRef.current !== jobId) return;
+
+      const directSc = directRes.structuredContent as
+        | {
+            ok?: boolean;
+            draft?: CommitDraft;
+            model?: string;
+            reason?: string;
+          }
+        | undefined;
+
+      if (directSc?.ok && directSc.draft?.message?.trim()) {
+        const generatedMessage = directSc.draft.message.trim();
+        lastDraftTimestampRef.current = directSc.draft.updatedAt;
+        setCommitMessage(directSc.draft.message);
+        dirtyMessageRef.current = false;
+        setAiGenerating(false);
+        updateAutoCommitting(false);
+        if (autoCommit) {
+          showToast('info', 'AI 已生成提交信息，正在自动提交...');
+          await performCommit(generatedMessage, {
+            files: commitFiles,
+            sessionId: commitSessionId,
+          });
+        } else {
+          showToast('success', `已由后台模型 (${directSc.model || 'flash_lite'}) 生成并回填草稿`);
+        }
+        return;
+      }
+
+      // 3. Final graceful fallback: upgraded rule-based fast draft (do not blind-commit rule draft).
       setAiGenerating(false);
-      showToast('info', `${directSc?.reason || '后台模型暂不可用'}，已自动切换为快速规则草稿`);
-      await handleFastDraft();
+      updateAutoCommitting(false);
+      showToast(
+        'info',
+        `${directSc?.reason || '当前全局视图暂不支持 AI 生成'}，已生成快速草稿请确认后提交`,
+      );
+      await handleFastDraft(targetSessionId, contextFiles);
     } catch (err) {
+      if (aiJobIdRef.current !== jobId) return;
       setAiGenerating(false);
+      updateAutoCommitting(false);
       showToast('error', err instanceof Error ? err.message : String(err));
     }
   };
@@ -576,40 +702,38 @@ export default function App() {
   const useSelectedForCommit =
     activeTab === 'sessions' || (selectedList.length > 0 && stagedFiles.length === 0);
 
-  const canCommit = Boolean(
-    commitMessage.trim() &&
-      ((useSelectedForCommit && selectedList.length > 0) || stagedFiles.length > 0),
-  );
+  const canCommit = (useSelectedForCommit && selectedList.length > 0) || stagedFiles.length > 0;
 
   const commitModeLabel = useSelectedForCommit
     ? `提交所选 (${selectedList.length})`
     : `提交已暂存 (${stagedFiles.length})`;
 
   const executeCommit = (onlyStaged = false) => {
-    if (!currentRepoRoot || !commitMessage.trim()) return;
-    void runPanelMutation(async () => {
-      const filesToCommit =
-        !onlyStaged && useSelectedForCommit && selectedList.length > 0 ? selectedList : undefined;
-      const res = await callTool('git_commit', {
-        repoPath: currentRepoRoot,
-        message: commitMessage.trim(),
-        ...(filesToCommit ? { files: filesToCommit } : {}),
-        ...(filesToCommit && focusedSessionId ? { sessionId: focusedSessionId } : {}),
-        includeSessionTrailer: panelData?.prefs.includeSessionTrailer ?? true,
+    if (!currentRepoRoot || busy || aiGenerating) return;
+    const stagedPaths = stagedFiles.map((f) => f.path);
+    const filesToCommit =
+      !onlyStaged && useSelectedForCommit && selectedList.length > 0 ? selectedList : undefined;
+
+    const hasTargets = onlyStaged
+      ? stagedPaths.length > 0
+      : Boolean((filesToCommit && filesToCommit.length > 0) || stagedPaths.length > 0);
+    if (!hasTargets) return;
+
+    const trimmed = commitMessage.trim();
+    if (!trimmed) {
+      const isStagedOnly = onlyStaged || !filesToCommit;
+      void handleAiGenerate({
+        autoCommit: true,
+        commitOnlyStaged: isStagedOnly,
+        filesOverride: isStagedOnly ? stagedPaths : filesToCommit,
+        sessionIdOverride: isStagedOnly ? undefined : focusedSessionId,
       });
-      const sc = res.structuredContent as
-        | { commit?: { shortHash: string; subject: string }; panelData?: PanelData }
-        | undefined;
-      setCommitMessage('');
-      dirtyMessageRef.current = false;
-      setSelectedFiles(new Set());
-      lastDraftTimestampRef.current = null;
-      return {
-        successMsg: sc?.commit
-          ? `提交成功 [${sc.commit.shortHash}] ${sc.commit.subject}`
-          : '提交成功',
-        nextPanel: sc?.panelData,
-      };
+      return;
+    }
+
+    void performCommit(trimmed, {
+      files: filesToCommit,
+      sessionId: filesToCommit ? focusedSessionId : undefined,
     });
   };
 
@@ -795,6 +919,7 @@ export default function App() {
                 }}
                 busy={busy}
                 aiGenerating={aiGenerating}
+                autoCommitting={autoCommitting}
                 onFastDraft={() => void handleFastDraft()}
                 onAiGenerate={() => void handleAiGenerate()}
                 onClear={() => handleChangeMessage('')}
@@ -826,6 +951,7 @@ export default function App() {
               <ChangesTab
                 files={panelData.repo.files}
                 busy={busy}
+                aiGenerating={aiGenerating}
                 onStageFiles={(files) => handleStageFiles(files)}
                 onUnstageFiles={(files) => handleUnstageFiles(files)}
                 onStageAll={() => handleStageFiles([], true)}
