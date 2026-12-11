@@ -73,14 +73,16 @@ export function buildCommitPrompt(req: AiDraftRequest): string {
     '请根据以下仓库信息与 Git Diff，生成一条高质量的 Git Commit Message。',
     '要求：',
     '1. 严格遵守下方提供的项目规范（格式、type、scope、语言、长度要求）。',
-    '2. 首行简洁准确概括核心改动；若改动较多，空一行后用 `- ` 列出 2~4 条关键变更点。',
+    req.commitRules.source === 'global'
+      ? '2. 全局规则决定提交信息的格式。未指定格式细节时，首行简洁概括核心改动。'
+      : '2. 首行简洁准确概括核心改动；若改动较多，空一行后用 `- ` 列出 2~4 条关键变更点。',
     '3. 不要调用任何工具，不要读取额外文件，不要输出任何解释或 Markdown 代码块围栏，直接输出最终 commit message 纯文本。',
     '',
     `仓库：${path.basename(req.repoRoot)} (分支：${req.branch})`,
     ...(req.sessionTitle ? [`关联任务/会话：${req.sessionTitle}`] : []),
     `目标文件 (${req.files.length})：${filePreview}`,
     '',
-    '## 项目规范 (AGENTS.md / Rules)',
+    '## 生效的提交规则',
     ruleText,
     '',
     '## Git Diff',

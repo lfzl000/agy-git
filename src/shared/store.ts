@@ -100,10 +100,20 @@ export class PluginStore {
   }
 
   updateRuntime(patch: {
+    /**
+     * `null` clears the observation: the hook saw the session working outside
+     * any repository, so the previous root must stop being reported as current.
+     */
     activeRepoRoot?: string | null;
+    /** The directory the hook was told the session is in, repo or not. */
+    activeWorkspacePath?: string | null;
     activeConversationId?: string | null;
+    /** The conversation `activeRepoRoot` belongs to; `null` when unknown. */
+    activeRepoConvId?: string | null;
     projectId?: string | null;
     conversationIdForRepo?: string | null;
+    /** Overrides "now" for `activeRepoSeenAt`; used by tests and backfills. */
+    activeRepoSeenAt?: string | null;
   }): RuntimeState {
     const current = this.getRuntime();
     const recentRepos = [...(current.recentRepos ?? [])];
@@ -111,12 +121,40 @@ export class PluginStore {
     const conversationRepoMap = { ...(current.conversationRepoMap ?? {}) };
 
     let resolvedRepo: string | undefined;
-    if (patch.activeRepoRoot) {
+    // `undefined` means "no opinion"; `null` means "observed: there is none".
+    // Treating them the same is how a session that moved to a plain folder kept
+    // showing the repository it used to be in.
+    const observedNothing = patch.activeRepoRoot === null;
+    if (typeof patch.activeRepoRoot === 'string' && patch.activeRepoRoot) {
       resolvedRepo = path.resolve(patch.activeRepoRoot);
       const filtered = recentRepos.filter((r) => r !== resolvedRepo);
       filtered.unshift(resolvedRepo);
       current.recentRepos = filtered.slice(0, MAX_RECENT_REPOS);
       current.activeRepoRoot = resolvedRepo;
+    } else if (observedNothing) {
+      delete current.activeRepoRoot;
+    }
+
+    if (resolvedRepo || observedNothing) {
+      // Paired with the observation, not with "whatever conversation ran a hook
+      // last": a hook event that reports no workspace must not re-label an old
+      // observation as belonging to the new conversation.
+      const convForRepo = patch.activeRepoConvId ?? patch.conversationIdForRepo;
+      if (convForRepo) current.activeRepoConvId = convForRepo;
+      else delete current.activeRepoConvId;
+    }
+
+    if (typeof patch.activeWorkspacePath === 'string' && patch.activeWorkspacePath) {
+      current.activeWorkspacePath = path.resolve(patch.activeWorkspacePath);
+    } else if (patch.activeWorkspacePath === null) {
+      delete current.activeWorkspacePath;
+    }
+
+    if (resolvedRepo || observedNothing) {
+      // Stamped on every observation, even when the root did not change: a
+      // conversation that keeps working in the same repo must keep outranking
+      // a mapping recorded for some other project.
+      current.activeRepoSeenAt = patch.activeRepoSeenAt ?? new Date().toISOString();
     }
 
     if (patch.activeConversationId) {

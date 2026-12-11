@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CommitFormatSpec, CommitRuleInfo, GitFileEntry } from './types.js';
+import { DEFAULT_COMMIT_RULES_TEXT, getCommitRuleSource } from './types.js';
+import type { CommitFormatSpec, CommitRuleInfo, GitFileEntry, UserPrefs } from './types.js';
 
 const RULE_FILE_NAMES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
 const RULE_SUBDIRS = [
@@ -15,6 +16,10 @@ const COMMIT_SECTION_RE =
   /commit|提交|conventional|gitmoji|git\b|changelog|pr\s*title|语言规则|language|message\s*format|提交格式|提交信息|commit\s*template/i;
 const COMMIT_FOCUS_RE =
   /commit|提交|conventional|gitmoji|message\s*format|提交格式|提交信息|commit\s*template|changelog/i;
+const COMMIT_PREVIEW_HEADING_RE =
+  /^#{1,6}[ \t]+[^\r\n]*(?:\b(?:commits?|committing|gitmoji)\b|Git[ \t]*提交|提交[ \t]*(?:信息|消息|说明|规范|规则|格式|模板|约定|要求|指南))/i;
+const COMMIT_PREVIEW_LINE_RE =
+  /\b(?:conventional commits?|gitmoji|commit (?:messages?|conventions?|formats?|templates?|rules?))\b|提交(?:信息|消息|说明|规范|规则|格式|模板|约定|要求)/i;
 
 const KNOWN_EN_TYPES = [
   'feat',
@@ -110,12 +115,12 @@ function readIfFile(filePath: string): string | null {
  * Extract markdown sections matching `sectionRe` while preserving child subheadings under a matched heading.
  */
 function extractMarkdownSections(markdown: string, sectionRe: RegExp): string {
-  const chunks = markdown.trim().split(/(?=^#{1,4}\s+)/m);
+  const chunks = markdown.trim().split(/(?=^#{1,6}[ \t]+)/m);
   const kept: string[] = [];
   let activeBranchLevel: number | null = null;
 
   for (const chunk of chunks) {
-    const headingMatch = chunk.match(/^(#{1,4})\s+/);
+    const headingMatch = chunk.match(/^(#{1,6})[ \t]+/);
     const level = headingMatch ? headingMatch[1].length : null;
 
     if (level !== null && activeBranchLevel !== null && level <= activeBranchLevel) {
@@ -136,6 +141,17 @@ function extractMarkdownSections(markdown: string, sectionRe: RegExp): string {
   }
 
   return kept.join('\n\n').trim();
+}
+
+function extractCommitPreview(markdown: string): string {
+  const sections = extractMarkdownSections(markdown, COMMIT_PREVIEW_HEADING_RE);
+  if (sections) return sections;
+
+  return markdown
+    .split(/\r?\n/)
+    .filter((line) => COMMIT_PREVIEW_LINE_RE.test(line))
+    .join('\n')
+    .trim();
 }
 
 /**
@@ -604,9 +620,31 @@ export function parseCommitFormat(
   };
 }
 
-/**
- * Walk from target files' directories up to repoRoot to discover commit rule files and git commit.template.
- */
+export function resolveCommitRules(repoRoot: string | null, targetFiles: string[], prefs: UserPrefs): CommitRuleInfo {
+  const source = getCommitRuleSource(prefs);
+  const custom = prefs.customCommitRules?.trim();
+  if (source === 'global' && custom) {
+    return describeCommitRules({
+      sourceFiles: [],
+      combined: custom,
+      focusedText: custom,
+      previewExcerpt: custom,
+      source: 'global',
+    });
+  }
+
+  if (source === 'project' && repoRoot) return discoverCommitRules(repoRoot, targetFiles);
+
+  return describeCommitRules({
+    sourceFiles: [],
+    combined: DEFAULT_COMMIT_RULES_TEXT,
+    focusedText: DEFAULT_COMMIT_RULES_TEXT,
+    previewExcerpt: DEFAULT_COMMIT_RULES_TEXT,
+    source: 'default',
+  });
+}
+
+/** Walk from the target directories up to the root for project rules and git commit.template. */
 export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []): CommitRuleInfo {
   const realRoot = fs.existsSync(repoRoot) ? fs.realpathSync(repoRoot) : path.resolve(repoRoot);
   const candidateDirs: string[] = [];
@@ -639,6 +677,7 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
 
   const sourceFiles: string[] = [];
   const excerptChunks: string[] = [];
+  const previewChunks: string[] = [];
   const focusedChunks: string[] = [];
   const seenFiles = new Set<string>();
 
@@ -656,6 +695,10 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
     const extracted = extractRelevantRuleText(content);
     if (extracted) {
       excerptChunks.push(`### [${rel}]\n${extracted}`);
+    }
+    const preview = extractCommitPreview(content);
+    if (preview) {
+      previewChunks.push(`### [${rel}]\n${preview}`);
     }
     const focused = extractMarkdownSections(content, COMMIT_FOCUS_RE);
     if (focused) {
@@ -694,18 +737,41 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
   const gitTemplate = readGitCommitTemplateSync(realRoot);
   if (gitTemplate) {
     sourceFiles.push(gitTemplate.displayName);
-    excerptChunks.push(`### [${gitTemplate.displayName}]\n${gitTemplate.body}`);
+    const templateExcerpt = `### [${gitTemplate.displayName}]\n${gitTemplate.body}`;
+    excerptChunks.push(templateExcerpt);
+    previewChunks.push(templateExcerpt);
   }
 
   const combined = excerptChunks.join('\n\n').slice(0, MAX_RULE_EXCERPT_CHARS);
   const focusedText = focusedChunks.length > 0 ? focusedChunks.join('\n\n') : combined;
-  const parsedFormat = parseCommitFormat(focusedText, gitTemplate?.body);
+  return describeCommitRules({
+    sourceFiles,
+    combined,
+    focusedText,
+    previewExcerpt: previewChunks.join('\n\n').slice(0, MAX_RULE_EXCERPT_CHARS),
+    templateBody: gitTemplate?.body,
+    source: 'project',
+  });
+}
+
+function describeCommitRules({
+  sourceFiles, combined, focusedText, previewExcerpt, templateBody, source,
+}: {
+  sourceFiles: string[];
+  combined: string;
+  focusedText: string;
+  previewExcerpt: string;
+  templateBody?: string;
+  source: NonNullable<CommitRuleInfo['source']>;
+}): CommitRuleInfo {
+  const isCustom = source === 'global';
+  const parsedFormat = parseCommitFormat(focusedText, templateBody);
 
   // Detect style and language conventions from commit-focused text (fallback to combined).
   const hasGitmoji = /gitmoji|✨|🐛|📝|♻️|🔧/i.test(focusedText) || Boolean(parsedFormat.template?.includes('<emoji>'));
   const hasConventional =
     /conventional\s*commits?|feat\s*[:/(]|fix\s*[:/(]|type\(scope\)|<type>|<scope>/i.test(focusedText) ||
-    sourceFiles.length === 0;
+    (!isCustom && sourceFiles.length === 0);
 
   let detectedStyle: CommitRuleInfo['detectedStyle'] = 'conventional';
   const tpl = parsedFormat.template;
@@ -725,7 +791,7 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
     detectedStyle = 'gitmoji';
   } else if (/freeform|自由格式|不强制.*conventional/i.test(focusedText)) {
     detectedStyle = 'freeform';
-  } else if (!hasConventional && sourceFiles.length > 0 && /commit/i.test(focusedText)) {
+  } else if (!hasConventional && (isCustom || sourceFiles.length > 0) && /commit/i.test(focusedText)) {
     detectedStyle = 'freeform';
   }
 
@@ -747,10 +813,15 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
     language = detectLanguage(combined);
   }
 
-  const forbidTrailer = /no\s+trailer|禁止.*trailer|do\s+not\s+add.*Antigravity-Session/i.test(combined);
+  const forbidTrailer = /no\s+trailer|禁止.*trailer|do\s+not\s+add.*Antigravity-Session/i.test(combined) ||
+    (isCustom && /(?:禁止|不要|不附带|不添加|禁用)\s*(?:添加|附带)?\s*(?:溯源标记|Antigravity-Session)/i.test(combined));
 
   const hints: string[] = [];
-  if (sourceFiles.length === 0) {
+  if (isCustom) {
+    hints.push('使用全局提交规则');
+  } else if (source === 'default') {
+    hints.push('使用默认提交规则');
+  } else if (sourceFiles.length === 0) {
     hints.push('项目未发现提交规范文件，默认使用 Conventional Commits 规范');
   } else {
     hints.push(`已读取规则文件：${sourceFiles.join(', ')}`);
@@ -791,7 +862,9 @@ export function discoverCommitRules(repoRoot: string, targetFiles: string[] = []
 
   return {
     sourceFiles,
+    source,
     rawExcerpt: combined,
+    previewExcerpt,
     detectedStyle,
     language,
     allowSessionTrailer: !forbidTrailer,

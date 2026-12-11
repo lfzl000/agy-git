@@ -3,9 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   BranchInfo,
+  ChangeStats,
+  CommitFileEntry,
   CommitLogEntry,
+  CommitRef,
+  CommitSummary,
   GitFileEntry,
   GitRepoSummary,
+  RepoTag,
+  ResetMode,
   StashEntry,
 } from './types.js';
 
@@ -873,22 +879,84 @@ export async function dropStash(repoRoot: string, ref: string): Promise<string> 
   return stdout.trim() || `已删除 ${ref}`;
 }
 
-export async function getLog(repoRoot: string, limit = 25): Promise<CommitLogEntry[]> {
-  const hasHead = await hasHeadCommit(repoRoot);
+/**
+ * Parse the `%D` decoration list into typed refs.
+ *
+ * `%D` yields `HEAD -> main, origin/main, origin/HEAD, tag: v1.0`. The panel
+ * shows a chip per kind, so the kind has to survive the trip instead of being
+ * re-guessed from the string in the client (where `origin/HEAD` and a branch
+ * really called `HEAD` would be indistinguishable).
+ */
+export function parseCommitRefs(decoration: string): CommitRef[] {
+  const refs: CommitRef[] = [];
+  for (const raw of decoration.split(',')) {
+    const token = raw.trim();
+    if (!token) continue;
+    if (token.startsWith('tag: ')) {
+      refs.push({ name: token.slice('tag: '.length).trim(), kind: 'tag', current: false });
+      continue;
+    }
+    if (token.startsWith('HEAD -> ')) {
+      refs.push({ name: token.slice('HEAD -> '.length).trim(), kind: 'branch', current: true });
+      continue;
+    }
+    if (token === 'HEAD') {
+      refs.push({ name: 'HEAD', kind: 'head', current: true });
+      continue;
+    }
+    // A remote-tracking ref always carries a `/` after the remote name, and the
+    // remote name itself is whatever precedes the first slash — Git's own
+    // `%(refname:short)` uses the same form for both `origin/main` and a
+    // local branch literally named that, but `%D` only decorates local refs
+    // and remotes, and the local one is listed first when both exist.
+    refs.push({ name: token, kind: 'remote', current: false });
+  }
+  return refs;
+}
+
+/** A ref name we are willing to hand to `git log`. argv arrays already stop
+ *  shell injection; this keeps a typo (`--all`) from becoming a flag. */
+function assertSafeRef(ref: string): string {
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed.startsWith('-') || /[\s~^:?*\[\\]/.test(trimmed)) {
+    throw new Error(`无效的引用：${ref}`);
+  }
+  return trimmed;
+}
+
+export async function getLog(
+  repoRoot: string,
+  limit = 25,
+  opts: { ref?: string } = {},
+): Promise<CommitLogEntry[]> {
+  const hasHead = opts.ref ? true : await hasHeadCommit(repoRoot);
   if (!hasHead) return [];
-  const bounded = Math.max(1, Math.min(limit, 100));
+  const bounded = Math.max(1, Math.min(limit, 400));
+  const range = opts.ref ? assertSafeRef(opts.ref) : 'HEAD';
   const { stdout } = await runGit(repoRoot, [
     'log',
+    range,
     `-n`,
     String(bounded),
-    '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s%x1f%b%x1e',
+    '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s%x1f%b%x1f%P%x1f%D%x1e',
   ]);
+
+  const localBranches = new Set<string>();
+  try {
+    const { stdout: branchOut } = await runGit(repoRoot, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']);
+    for (const name of branchOut.split(/\r?\n/)) {
+      if (name.trim()) localBranches.add(name.trim());
+    }
+  } catch {
+    // A repo without refs/heads is still worth listing history for.
+  }
 
   const entries: CommitLogEntry[] = [];
   for (const record of stdout.split('\x1e')) {
     const trimmed = record.trim();
     if (!trimmed) continue;
-    const [hash, shortHash, author, date, subject, body = ''] = trimmed.split('\x1f');
+    const [hash, shortHash, author, date, subject, body = '', parents = '', decoration = ''] =
+      trimmed.split('\x1f');
     const sessionMatch = body.match(/Antigravity-Session:\s*([^\s\r\n]+)/i);
     entries.push({
       hash,
@@ -898,10 +966,345 @@ export async function getLog(repoRoot: string, limit = 25): Promise<CommitLogEnt
       subject,
       body: body.trim(),
       sessionId: sessionMatch?.[1],
+      parents: parents.split(/\s+/).filter(Boolean),
+      refs: parseCommitRefs(decoration).map((ref) => ({
+        ...ref,
+        kind:
+          ref.kind === 'remote' && localBranches.has(ref.name) ? ('branch' as const) : ref.kind,
+      })),
     });
   }
   return entries;
 }
+
+export async function listTags(repoRoot: string, limit = 100): Promise<RepoTag[]> {
+  try {
+    const { stdout } = await runGit(repoRoot, [
+      'for-each-ref',
+      // `%(*objectname)` peels an annotated tag to the commit it points at;
+      // `%(objectname)` on its own would hand back the tag object instead.
+      '--format=%(refname:short)%1f%(objectname)%1f%(*objectname)%1f%(contents:subject)',
+      '--sort=-creatordate',
+      'refs/tags',
+    ]);
+    const tags: RepoTag[] = [];
+    for (const line of stdout.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const [name, objectHash, peeledHash, subject] = line.split('\x1f');
+      const hash = peeledHash || objectHash;
+      if (!name || !hash) continue;
+      tags.push({ name, hash, subject: subject || undefined });
+      if (tags.length >= limit) break;
+    }
+    return tags;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One file's patch inside a commit.
+ *
+ * Diffed against the same base `getCommitSummary` uses, so a merge shows the
+ * change it brought in relative to its first parent and a root commit diffs
+ * against the empty tree. A rename is matched by passing both paths: Git's
+ * pathspec only matches the side that exists in the compared trees, and the
+ * rename header needs both to render as a rename instead of add+delete.
+ */
+export async function getCommitFileDiff(
+  repoRoot: string,
+  hash: string,
+  opts: { path?: string; origPath?: string; maxBytes?: number } = {},
+): Promise<string> {
+  const trimmed = hash.trim();
+  if (!/^[0-9a-fA-F]{4,40}$/.test(trimmed)) {
+    throw new Error(`无效的 commit hash：${hash}`);
+  }
+  const maxBytes = opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES;
+  const base = (await firstParentOf(repoRoot, trimmed)) ?? EMPTY_TREE;
+  const args = ['diff', '-M', '--patch', base, trimmed];
+  if (opts.path) {
+    const paths = [opts.path];
+    if (opts.origPath && opts.origPath !== opts.path) paths.push(opts.origPath);
+    args.push('--', ...paths);
+  }
+  const { stdout } = await runGit(repoRoot, args);
+  if (!stdout.trim()) return '(该文件在此提交中没有文本差异)';
+  return truncateDiff(stdout, maxBytes);
+}
+
+/**
+ * Aggregate size of the uncommitted work, for the changes page's stats bar.
+ *
+ * Two numstat diffs rather than one: `--cached` compares the index against
+ * HEAD (what a commit would carry), and a plain diff compares the worktree
+ * against the index (what is still loose). Summing them means a file modified
+ * on both sides contributes each side once — the same way the list shows it —
+ * instead of the `HEAD..worktree` view that silently drops the staged snapshot.
+ *
+ * Untracked files have no diff to count, so they are read directly (bounded by
+ * `UNTRACKED_SCAN_LIMIT` bytes and entry count). A binary entry contributes no
+ * line counts; `hasBinary` says the totals are a floor, and `partial` says the
+ * same for the untracked scan. Both are shown rather than hidden as "0".
+ */
+const UNTRACKED_STATS_MAX_FILES = 200;
+const UNTRACKED_STATS_MAX_BYTES = 2 * 1024 * 1024;
+
+function countTextLines(absPath: string, byteBudget: number): { lines: number; bytes: number } {
+  let fd: number;
+  try {
+    fd = fs.openSync(absPath, 'r');
+  } catch {
+    return { lines: 0, bytes: 0 };
+  }
+  try {
+    const buffer = Buffer.alloc(64 * 1024);
+    let lines = 0;
+    let read = 0;
+    let lastByte = -1;
+    let binary = false;
+    while (read < byteBudget) {
+      const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, byteBudget - read), null);
+      if (bytes === 0) break;
+      for (let i = 0; i < bytes; i += 1) {
+        const byte = buffer[i]!;
+        // A NUL byte in the sample means the file is binary; counting it as
+        // text would produce a meaningless line total.
+        if (byte === 0) {
+          binary = true;
+          break;
+        }
+        if (byte === 0x0a) lines += 1;
+      }
+      if (binary) break;
+      lastByte = buffer[bytes - 1]!;
+      read += bytes;
+    }
+    if (binary) return { lines: 0, bytes: -1 };
+    // A final line without a trailing newline still counts as one line.
+    const total = lastByte === -1 || lastByte === 0x0a ? lines : lines + 1;
+    return { lines: total, bytes: read };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Collect the stats bar numbers. Never throws for a reason that would blank the
+ * panel: a repo with an unborn HEAD, a missing file and an unreadable one all
+ * degrade to smaller counts rather than failing the whole refresh.
+ */
+export async function getChangeStats(
+  repoRoot: string,
+  files: readonly GitFileEntry[],
+): Promise<ChangeStats> {
+  const hasHead = await hasHeadCommit(repoRoot);
+  const [stagedOut, worktreeOut] = await Promise.all([
+    hasHead
+      ? runGit(repoRoot, ['diff', '--cached', '--numstat', '-z']).then((r) => r.stdout)
+      : // Unborn HEAD: the index against nothing is exactly "all staged files".
+        runGit(repoRoot, ['diff', '--cached', EMPTY_TREE, '--numstat', '-z'])
+          .then((r) => r.stdout)
+          .catch(() => ''),
+    runGit(repoRoot, ['diff', '--numstat', '-z'])
+      .then((r) => r.stdout)
+      .catch(() => ''),
+  ]);
+
+  let additions = 0;
+  let deletions = 0;
+  let hasBinary = false;
+  for (const out of [stagedOut, worktreeOut]) {
+    for (const entry of parseNumstatZ(out)) {
+      if (entry.additions === null) {
+        hasBinary = true;
+        continue;
+      }
+      additions += entry.additions;
+      deletions += entry.deletions ?? 0;
+    }
+  }
+
+  let partial = false;
+  let scanned = 0;
+  for (const file of files) {
+    if (!file.untracked) continue;
+    if (scanned >= UNTRACKED_STATS_MAX_FILES) {
+      partial = true;
+      break;
+    }
+    scanned += 1;
+    let absPath: string;
+    try {
+      absPath = assertPathInsideRepo(repoRoot, file.path).absPath;
+    } catch {
+      continue;
+    }
+    let stat: fs.Stats;
+    try {
+      stat = fs.statSync(absPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    if (stat.size > UNTRACKED_STATS_MAX_BYTES) {
+      partial = true;
+      continue;
+    }
+    const counted = countTextLines(absPath, UNTRACKED_STATS_MAX_BYTES);
+    if (counted.bytes < 0) {
+      hasBinary = true;
+      continue;
+    }
+    additions += counted.lines;
+  }
+
+  // Newest mtime among the changed paths. Reading it here costs no extra Git
+  // process, and it is what "最近变更" means; `copyFile` preserves neither, so a
+  // fallback to the git index mtime would be a lie.
+  let lastChangeAt: string | undefined;
+  let newest = 0;
+  for (const file of files) {
+    try {
+      const { absPath } = assertPathInsideRepo(repoRoot, file.path);
+      const mtime = fs.statSync(absPath).mtimeMs;
+      if (mtime > newest) {
+        newest = mtime;
+        lastChangeAt = new Date(mtime).toISOString();
+      }
+    } catch {
+      // A deleted file has no stat; it keeps whatever the other entries set.
+    }
+  }
+
+  return { additions, deletions, hasBinary, partial, lastChangeAt };
+}
+
+/** The empty tree object, so a root commit can be diffed like any other. */
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
+async function firstParentOf(repoRoot: string, hash: string): Promise<string | null> {
+  try {
+    const { stdout } = await runGit(repoRoot, ['rev-parse', '--verify', '--quiet', `${hash}^1`]);
+    return stdout.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The file list of a commit with per-file line counts.
+ *
+ * `git show --numstat` cannot do this: it prints nothing at all for a merge,
+ * and `--name-status` and `--numstat` are silently discarded when requested
+ * together (so the statuses have to come from a second call). Diffing the
+ * commit against an explicit base covers every case with the same flags: the
+ * first parent for a merge — which is what the overview shows, not a combined
+ * diff against every parent — and the empty tree for a root commit.
+ */
+export async function getCommitSummary(
+  repoRoot: string,
+  hash: string,
+  limit = 400,
+): Promise<CommitSummary> {
+  const trimmed = hash.trim();
+  if (!/^[0-9a-fA-F]{4,40}$/.test(trimmed)) {
+    throw new Error(`无效的 commit hash：${hash}`);
+  }
+  const base = (await firstParentOf(repoRoot, trimmed)) ?? EMPTY_TREE;
+  const diffArgs = ['diff', '-M', '-z'];
+  const [{ stdout: numstatOut }, { stdout: statusOut }] = await Promise.all([
+    runGit(repoRoot, [...diffArgs, '--numstat', base, trimmed]),
+    runGit(repoRoot, [...diffArgs, '--name-status', base, trimmed]),
+  ]);
+
+  const statuses = parseNameStatusZ(statusOut);
+  const files: CommitFileEntry[] = [];
+  let additions = 0;
+  let deletions = 0;
+  let hasBinary = false;
+  let truncated = false;
+
+  for (const entry of parseNumstatZ(numstatOut)) {
+    if (files.length >= limit) {
+      truncated = true;
+      break;
+    }
+    const status = statuses.get(entry.path) ?? statuses.get(entry.origPath ?? entry.path) ?? 'M';
+    if (entry.additions === null) hasBinary = true;
+    else {
+      additions += entry.additions;
+      deletions += entry.deletions ?? 0;
+    }
+    files.push({
+      path: entry.path,
+      origPath: entry.origPath,
+      status,
+      additions: entry.additions,
+      deletions: entry.deletions,
+    });
+  }
+
+  return { hash: trimmed, files, additions, deletions, hasBinary, truncated };
+}
+
+interface NumstatEntry {
+  path: string;
+  origPath?: string;
+  additions: number | null;
+  deletions: number | null;
+}
+
+/** `-z` numstat: `add\tdel\tpath\0`, with a rename adding `\0old\0new\0`. */
+export function parseNumstatZ(stdout: string): NumstatEntry[] {
+  const tokens = stdout.split('\0');
+  const entries: NumstatEntry[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) continue;
+    const firstTab = token.indexOf('\t');
+    const secondTab = token.indexOf('\t', firstTab + 1);
+    if (firstTab === -1 || secondTab === -1) continue;
+    const addRaw = token.slice(0, firstTab);
+    const delRaw = token.slice(firstTab + 1, secondTab);
+    const pathPart = token.slice(secondTab + 1);
+    const additions = addRaw === '-' ? null : Number(addRaw);
+    const deletions = delRaw === '-' ? null : Number(delRaw);
+    if (pathPart) {
+      entries.push({ path: pathPart, additions, deletions });
+    } else {
+      // A rename: the next two NUL-separated tokens are the old and new path.
+      const origPath = tokens[i + 1] ?? '';
+      const newPath = tokens[i + 2] ?? '';
+      i += 2;
+      if (newPath) entries.push({ path: newPath, origPath: origPath || undefined, additions, deletions });
+    }
+  }
+  return entries;
+}
+
+/** `-z` name-status: `M\0path\0` or `R100\0old\0new\0`. */
+export function parseNameStatusZ(stdout: string): Map<string, string> {
+  const tokens = stdout.split('\0');
+  const statuses = new Map<string, string>();
+  for (let i = 0; i < tokens.length; i += 1) {
+    const code = tokens[i];
+    if (!code) continue;
+    if (code.startsWith('R') || code.startsWith('C')) {
+      const origPath = tokens[i + 1] ?? '';
+      const newPath = tokens[i + 2] ?? '';
+      i += 2;
+      if (newPath) statuses.set(newPath, code[0]);
+      if (origPath) statuses.set(origPath, code[0]);
+      continue;
+    }
+    const path = tokens[i + 1] ?? '';
+    i += 1;
+    if (path) statuses.set(path, code[0]);
+  }
+  return statuses;
+}
+
 
 export async function getCommitDetail(
   repoRoot: string,
@@ -1014,4 +1417,344 @@ export async function pushRemote(repoRoot: string, setUpstream = false): Promise
   }
   const { stdout, stderr } = await runGit(repoRoot, args, { timeoutMs: GIT_NETWORK_TIMEOUT_MS });
   return (stdout || stderr || 'Push 完成').trim();
+}
+
+/* ---------------------------------------------------------------------------
+   History-rewriting actions: revert, reset, tag.
+
+   These are the only operations in the panel that move HEAD or write refs on
+   purpose, so each one states its own safety contract below instead of sharing
+   a generic "run this" helper.
+   ------------------------------------------------------------------------- */
+
+/** Validate a hash we are about to hand to git. argv arrays stop shell
+ *  injection; this stops a typo from becoming a revision expression
+ *  (`HEAD~5`, `--all`, `a..b`). */
+function assertCommitHash(hash: string): string {
+  const trimmed = hash.trim();
+  if (!/^[0-9a-fA-F]{4,40}$/.test(trimmed)) {
+    throw new Error(`无效的 commit hash：${hash}`);
+  }
+  return trimmed;
+}
+
+/** Refuse to rewrite history while the repository is parked mid-operation. */
+async function assertNoOperationInProgress(repoRoot: string): Promise<void> {
+  const markers: Array<[string, string]> = [
+    ['MERGE_HEAD', '合并'],
+    ['REVERT_HEAD', '还原（revert）'],
+    ['CHERRY_PICK_HEAD', '拣选（cherry-pick）'],
+  ];
+  for (const [marker, label] of markers) {
+    try {
+      const { stdout } = await runGit(repoRoot, ['rev-parse', '--verify', '--quiet', marker]);
+      if (stdout.trim()) {
+        throw new Error(
+          `仓库正处于${label}过程中，请先在终端完成或中止它（git ${marker === 'MERGE_HEAD' ? 'merge' : marker === 'REVERT_HEAD' ? 'revert' : 'cherry-pick'} --abort）。`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('仓库正处于')) throw err;
+      // `rev-parse --quiet` exits non-zero when the marker is absent: expected.
+    }
+  }
+}
+
+export interface RevertResult {
+  hash: string;
+  shortHash: string;
+  subject: string;
+  /** Paths the revert committed, as `--no-renames` reports them (a rename
+   *  shows both sides, which is what the commit needs to keep it one commit). */
+  revertedFiles: string[];
+}
+
+/**
+ * Revert one commit with `git revert --no-commit`, then commit exactly the
+ * paths the revert touched.
+ *
+ * Why not plain `git revert`: with any unrelated file staged, plain revert
+ * aborts ("local changes would be overwritten"), and if it did not, it would
+ * fold the unrelated staged file into the revert commit. `--no-commit` plus an
+ * explicit `--only <paths>` commit keeps the revert to its own files and leaves
+ * everything else in the index untouched, which is the same guarantee
+ * `commitFiles` gives for a session commit.
+ *
+ * A conflict is aborted immediately: the panel has no conflict resolver and the
+ * only recovery would be a terminal, so the honest outcome is an unchanged
+ * worktree plus a message saying which file collided.
+ */
+export async function revertCommit(
+  repoRoot: string,
+  hash: string,
+  opts: { message?: string } = {},
+): Promise<RevertResult> {
+  const target = assertCommitHash(hash);
+  await assertNoOperationInProgress(repoRoot);
+
+  if (!(await hasHeadCommit(repoRoot))) {
+    throw new Error('当前分支还没有任何提交，没有可还原的内容。');
+  }
+
+  // A merge needs an explicit mainline, and guessing one would produce a revert
+  // of "whatever side the panel felt like". Refuse and explain instead.
+  let parents: string[] = [];
+  try {
+    const { stdout } = await runGit(repoRoot, ['rev-list', '--parents', '-n', '1', target]);
+    parents = stdout.trim().split(/\s+/).slice(1).filter(Boolean);
+  } catch {
+    throw new Error(`提交 ${target} 不在当前仓库中。`);
+  }
+  // A root commit has no parent. Git reverts it as "undo everything it added",
+  // which is legal; it is left to git rather than blocked, because that IS what
+  // reverting the first commit means.
+  if (parents.length > 1) {
+    throw new Error(
+      '这是合并提交（merge commit），还原它需要指定主线分支，面板暂不支持。请在终端执行 git revert -m 1 <hash>。',
+    );
+  }
+
+  // The paths come from the target commit, NOT from the index after reverting:
+  // `git diff --cached` would also list files the user happened to have staged
+  // before pressing the button, and committing those would silently fold
+  // unrelated work into the revert. `--no-renames` lists both sides of a
+  // rename, which is what `--only` needs to keep it a rename.
+  const targetPaths = await pathsChangedByCommit(repoRoot, target);
+  if (targetPaths.length === 0) {
+    throw new Error(`提交 ${target.slice(0, 7)} 没有可还原的文件改动（例如空提交）。`);
+  }
+
+  try {
+    await runGit(repoRoot, ['revert', '--no-commit', target]);
+  } catch (err) {
+    // Read the conflict set BEFORE aborting: `revert --abort` restores the tree
+    // and with it clears these entries, so afterwards there is nothing left to
+    // name in the message.
+    const conflicted = (await getRepoStatus(repoRoot).catch(() => null))?.files
+      .filter((f) => f.conflicted)
+      .map((f) => f.path) ?? [];
+    await abortRevertQuietly(repoRoot);
+    const detail = err instanceof Error ? err.message : String(err);
+    if (conflicted.length > 0 || /conflict|冲突/i.test(detail)) {
+      throw new Error(
+        conflicted.length > 0
+          ? `还原 ${target.slice(0, 7)} 时发生冲突（${conflicted.join('、')}），已自动取消，工作区未改动。`
+          : `还原 ${target.slice(0, 7)} 时发生冲突，已自动取消，工作区未改动。`,
+      );
+    }
+    if (/overwritten|local changes|would be/i.test(detail)) {
+      throw new Error(
+        `还原 ${target.slice(0, 7)} 的目标文件里有未提交的修改，已取消，工作区未改动。请先提交或收起这些改动。`,
+      );
+    }
+    throw new Error(`还原 ${target.slice(0, 7)} 失败：${detail}`);
+  }
+
+  // Only the paths the revert actually staged count as changed. If none of the
+  // target's paths differ from HEAD, this revert would be a no-op (the change
+  // was already reverted), and committing an empty revert is not what the user
+  // asked for.
+  const { stdout: changedOut } = await runGit(repoRoot, [
+    'diff',
+    '--cached',
+    '--name-only',
+    '--no-renames',
+    '--',
+    ...targetPaths,
+  ]);
+  const changed = changedOut
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (changed.length === 0) {
+    await abortRevertQuietly(repoRoot);
+    throw new Error(`提交 ${target.slice(0, 7)} 已经被还原过了，没有新的改动可以提交。`);
+  }
+
+  const subject = opts.message?.trim() || (await defaultRevertMessage(repoRoot, target));
+  try {
+    await runGit(repoRoot, ['commit', '--only', '-F', '-', '--', ...changed], {
+      input: `${subject}\n`,
+    });
+  } catch (err) {
+    // Drop the index changes the revert staged, so a failed commit does not
+    // leave a half-applied revert in the user's index.
+    await runGit(repoRoot, ['reset', '--quiet', '--', ...changed]).catch(() => undefined);
+    await abortRevertQuietly(repoRoot);
+    throw err;
+  }
+
+  const { stdout: headHash } = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+  const { stdout: shortHash } = await runGit(repoRoot, ['rev-parse', '--short', 'HEAD']);
+  return {
+    hash: headHash.trim(),
+    shortHash: shortHash.trim(),
+    subject: subject.split(/\r?\n/)[0] ?? '',
+    revertedFiles: changed,
+  };
+}
+
+/** `git revert` writes this into MERGE_MSG; read it rather than re-deriving the
+ *  convention (it flips to `Reapply "…"` when the target itself is a revert). */
+async function defaultRevertMessage(repoRoot: string, target: string): Promise<string> {
+  try {
+    const { stdout } = await runGit(repoRoot, ['rev-parse', '--git-path', 'MERGE_MSG']);
+    const relPath = stdout.trim();
+    if (relPath) {
+      const absPath = path.isAbsolute(relPath) ? relPath : path.join(repoRoot, relPath);
+      if (fs.existsSync(absPath)) {
+        const text = fs.readFileSync(absPath, 'utf8').trim();
+        if (text) return text;
+      }
+    }
+  } catch {
+    // Fall through to the conventional message.
+  }
+  const { stdout } = await runGit(repoRoot, ['log', '-1', '--format=%s', target]);
+  const subject = stdout.trim() || target.slice(0, 7);
+  return `Revert "${subject}"\n\nThis reverts commit ${target}.`;
+}
+
+async function abortRevertQuietly(repoRoot: string): Promise<void> {
+  try {
+    await runGit(repoRoot, ['revert', '--abort']);
+  } catch {
+    // Nothing in progress, or it was already aborted by git itself.
+  }
+}
+
+export interface ResetResult {
+  hash: string;
+  shortHash: string;
+  /** Files whose uncommitted changes `--hard` discarded (empty for soft/mixed). */
+  lostFiles: string[];
+  /** Untracked files are never touched; listed so the message cannot imply they were. */
+  keptUntracked: string[];
+}
+
+/**
+ * Move the current branch to `hash`.
+ *
+ * `--hard` throws away uncommitted work, so the caller must pass the file list
+ * it is prepared to lose (the panel shows it in the confirmation), and this
+ * re-computes the list to report exactly what went away. Untracked files are
+ * never removed by any reset mode, which the message states rather than leaving
+ * the user to guess.
+ */
+export async function resetToCommit(
+  repoRoot: string,
+  hash: string,
+  mode: ResetMode = 'mixed',
+): Promise<ResetResult> {
+  const target = assertCommitHash(hash);
+  await assertNoOperationInProgress(repoRoot);
+  if (!(await hasHeadCommit(repoRoot))) {
+    throw new Error('当前分支还没有任何提交，没有可重置的目标。');
+  }
+  // The target must exist in this repository before we move anything.
+  await runGit(repoRoot, ['rev-parse', '--verify', `${target}^{commit}`]);
+
+  const before = await getRepoStatus(repoRoot);
+  const lostFiles = before.files.filter((f) => !f.untracked).map((f) => f.path);
+  const keptUntracked = before.files.filter((f) => f.untracked).map((f) => f.path);
+
+  await runGit(repoRoot, ['reset', `--${mode}`, target]);
+
+  const { stdout: newHash } = await runGit(repoRoot, ['rev-parse', 'HEAD']);
+  const { stdout: shortHash } = await runGit(repoRoot, ['rev-parse', '--short', 'HEAD']);
+  return {
+    hash: newHash.trim(),
+    shortHash: shortHash.trim(),
+    lostFiles: mode === 'hard' ? lostFiles : [],
+    keptUntracked,
+  };
+}
+
+export interface CreateTagResult {
+  name: string;
+  hash: string;
+  shortHash: string;
+}
+
+/**
+ * Create a tag at a commit.
+ *
+ * Annotated when a message is given (`git tag -a -m`), lightweight otherwise —
+ * that is the distinction git itself draws, and forcing one of them would lose
+ * information the user just typed. An existing tag is refused rather than
+ * moved: silently retagging would rewrite what an earlier release pointed at,
+ * which is the one thing a release tag must never do.
+ */
+export async function createTag(
+  repoRoot: string,
+  name: string,
+  hash: string,
+  opts: { message?: string } = {},
+): Promise<CreateTagResult> {
+  const tagName = name.trim();
+  const target = assertCommitHash(hash);
+  if (!tagName) throw new Error('标签名不能为空');
+
+  try {
+    await runGit(repoRoot, ['check-ref-format', `refs/tags/${tagName}`]);
+  } catch {
+    throw new Error(`不是合法的标签名：${tagName}`);
+  }
+  // `check-ref-format` accepts a leading dash in some positions but git's own
+  // argument parser would read `-bad` as a flag; refuse it up front.
+  if (tagName.startsWith('-')) {
+    throw new Error(`标签名不能以 - 开头：${tagName}`);
+  }
+
+  try {
+    const { stdout } = await runGit(repoRoot, ['tag', '-l', tagName]);
+    if (stdout.trim()) {
+      throw new Error(`标签 ${tagName} 已经存在，不会覆盖（已存在的发布标记不应被移动）。`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('标签')) throw err;
+    throw err;
+  }
+
+  await runGit(repoRoot, ['rev-parse', '--verify', `${target}^{commit}`]);
+
+  const args = ['tag'];
+  const message = opts.message?.trim();
+  if (message) args.push('-a', '-m', message);
+  args.push(tagName, target);
+  await runGit(repoRoot, args);
+
+  const { stdout: shortHash } = await runGit(repoRoot, ['rev-parse', '--short', target]);
+  return { name: tagName, hash: target, shortHash: shortHash.trim() };
+}
+
+/** Files a commit touches, both sides of a rename, rooted at its first parent. */
+async function pathsChangedByCommit(repoRoot: string, hash: string): Promise<string[]> {
+  const base = (await firstParentOf(repoRoot, hash)) ?? EMPTY_TREE;
+  const { stdout } = await runGit(repoRoot, [
+    'diff',
+    '--name-only',
+    '--no-renames',
+    base,
+    hash,
+  ]);
+  return stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** Which uncommitted work a `--hard` reset to `hash` would destroy. */
+export async function previewResetLoss(
+  repoRoot: string,
+  hash: string,
+): Promise<{ files: string[]; untracked: string[] }> {
+  const target = assertCommitHash(hash);
+  await runGit(repoRoot, ['rev-parse', '--verify', `${target}^{commit}`]);
+  const status = await getRepoStatus(repoRoot);
+  return {
+    files: status.files.filter((f) => !f.untracked).map((f) => f.path),
+    untracked: status.files.filter((f) => f.untracked).map((f) => f.path),
+  };
 }

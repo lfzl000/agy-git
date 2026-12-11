@@ -84,12 +84,24 @@ body,
 }
 
 .app-shell {
+  --host-composer-clearance: 0px;
   display: flex;
   flex-direction: column;
   height: 100vh;
-  max-width: 1080px;
-  margin: 0 auto;
+  min-width: 0;
+  padding-bottom: var(--host-composer-clearance);
+  /* No max-width: the panel fills whatever the host gives it. The auxiliary
+     pane is narrow by construction and the global view can be very wide; a
+     fixed cap only leaves dead space in the wide case. */
   overflow: hidden;
+  overflow-x: hidden;
+}
+
+/* Antigravity floats its chat composer over the bottom of the expanded view.
+   The wide layout also covers global views that omit the fullscreen signal. */
+.app-shell[data-layout='wide'],
+.app-shell[data-fullscreen='true'] {
+  --host-composer-clearance: 80px;
 }
 
 /* Header */
@@ -101,6 +113,10 @@ body,
   border-bottom: 1px solid var(--border-primary);
   background: var(--bg-secondary);
   flex-shrink: 0;
+  /* The panel is often narrower than the toolbar row's max-content width; clip
+     rather than let a button push the whole shell into horizontal scroll. */
+  min-width: 0;
+  overflow: hidden;
 }
 
 .header-row {
@@ -108,30 +124,70 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  /* Let the row shrink: without min-width:0 the flex children keep their
+     max-content width and the row scrolls the whole panel sideways. */
+  min-width: 0;
 }
 
-.repo-select-wrap {
+.header-row > * {
+  min-width: 0;
+}
+
+.header-row--sync {
+  gap: 8px;
+  /* The identity block, the branch pill and the segmented remote control cannot
+     all fit in a ~320px panel; wrapping puts the remote actions on their own
+     row instead of clipping the push button off the right edge. */
+  flex-wrap: wrap;
+}
+
+/* Repository identity: read-only text, not a control. The panel follows the
+   session's workspace, so there is nothing to pick here — the block states what
+   was resolved and where it came from. */
+.repo-identity {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text-primary);
+}
+
+.repo-identity__icon {
+  flex: none;
+  align-self: center;
+  color: var(--text-tertiary);
+}
+
+.repo-identity__name {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* The absolute path is the part that can shrink: the repository's name already
+   identifies it in the common case, and a full path is mostly scrollback. */
+.repo-identity__path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  unicode-bidi: plaintext;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.header-actions {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  flex: 1;
+  flex: none;
+  margin-left: auto;
 }
 
-.repo-select {
-  padding: 4px 8px;
-  font-size: 12px;
-  border: 1px solid var(--border-primary);
-  border-radius: 6px;
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  outline: none;
-  flex: 1;
-  min-width: 0;
-  font-weight: 600;
-}
-
-.repo-select:focus,
 .text-input:focus,
 .commit-textarea:focus {
   border-color: var(--ring-primary);
@@ -141,28 +197,115 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
+  min-width: 0;
+  padding: 3px 9px;
   border-radius: 999px;
   background: var(--bg-tertiary);
   color: var(--text-primary);
-  font-size: 11px;
+  font-size: 12px;
   font-family: var(--font-mono);
-  max-width: 190px;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* The branch name is the only shrinkable part: the ahead/behind counters must
+   stay legible even when the name is elided. */
+.branch-pill__name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Remote actions as a segmented control.
+
+   These were `btn-xs` chips (11px text, 2px vertical padding) sitting beside a
+   mono branch pill, which made the three most-used remote actions the smallest
+   interactive targets in the panel. They now share one framed group, each with
+   a 14px icon + 12.5px label at a 28px height, so they read as a real control
+   and are easy to hit at any panel width. */
+.sync-group {
+  display: flex;
+  align-items: stretch;
+  /* Content-sized and never stretched: three buttons stretched across a 1400px
+     header read as a toolbar of giant labels. When the row cannot hold the pill
+     beside it, `flex-wrap` on the row drops it to a second line, where it
+     still fits at 320px. */
+  flex: none;
+  margin-left: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.sync-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: none;
+  min-height: 28px;
+  padding: 0 12px;
+  border: none;
+  border-left: 1px solid var(--border-primary);
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
   white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.sync-btn:first-child {
+  border-left: none;
+}
+
+.sync-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+}
+
+.sync-btn:disabled {
+  color: var(--text-tertiary);
+  cursor: not-allowed;
+  background: transparent;
+}
+
+.sync-btn:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+/* Push is the remote write: it carries the accent so it is not mistaken for a
+   read-only refresh action. */
+.sync-btn--primary {
+  background: var(--text-info);
+  color: #ffffff;
+}
+
+.sync-btn--primary:hover:not(:disabled) {
+  background: var(--text-info);
+  opacity: 0.92;
+}
+
+.sync-btn--primary:disabled {
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+/* Pull merges into the current branch, so its arrow points at a line rather
+   than a bare vertical one: the two read actions are not identical. */
+.sync-btn__icon--merge {
+  transform: rotate(180deg);
 }
 
 .sync-counts {
   color: var(--text-info);
   font-weight: 600;
-}
-
-.icon-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
 }
 
 /* Buttons */
@@ -215,10 +358,13 @@ body,
 }
 
 .btn-commit-primary {
-  width: 100%;
-  padding: 9px 14px;
+  /* Content-sized, not full-width: it sits at the end of the action row like a
+     primary button in any IDE, and a bar spanning the footer would give the one
+     irreversible action the most visual weight on the page. */
+  flex: none;
+  padding: 7px 16px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   background: var(--text-info);
   border: 1px solid var(--text-info);
@@ -272,10 +418,17 @@ body,
   display: none;
 }
 
+/* Tabs are pill-shaped with a raised selected state, matching the host's own
+   segmented controls rather than a text row with an underline. */
+.tabs {
+  padding: 6px 10px;
+  gap: 4px;
+}
+
 .tab-btn {
-  position: relative;
-  padding: 8px 10px;
-  border: none;
+  padding: 5px 12px;
+  border: 1px solid transparent;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-secondary);
   font-size: 12px;
@@ -283,27 +436,22 @@ body,
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
 
-.tab-btn:hover {
+.tab-btn:hover:not(.active) {
+  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 
 .tab-btn.active {
-  color: var(--text-info);
+  background: var(--bg-primary);
+  border-color: var(--border-primary);
+  color: var(--text-primary);
   font-weight: 600;
-}
-
-.tab-btn.active::after {
-  content: '';
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 0;
-  height: 2px;
-  background: var(--text-info);
-  border-radius: 2px 2px 0 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 
 .tab-badge {
@@ -331,46 +479,20 @@ body,
   gap: 10px;
 }
 
-/* Commit box */
-.commit-card {
-  border: 1px solid var(--border-primary);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
+/* Commit box: laid out in the footer block further down ("Commit box" under the
+   changes page), so the page's geometry lives in one place. */
 
 .commit-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 6px;
   flex-wrap: wrap;
 }
 
-.rule-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  background: var(--bg-info);
-  color: var(--text-info);
-  border: none;
-  cursor: pointer;
-}
-
-.rule-pill.muted {
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
-}
-
 .commit-textarea {
   width: 100%;
-  min-height: 76px;
+  min-height: 64px;
   resize: vertical;
   padding: 8px;
   border-radius: 6px;
@@ -383,20 +505,62 @@ body,
   outline: none;
 }
 
-.commit-secondary-bar {
+.commit-header__meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  flex-wrap: wrap;
-  padding-top: 2px;
 }
 
-.commit-secondary-actions {
+/* One action row: trailer / amend on the left, the two generation entries and
+   the primary commit on the right. It wraps in a narrow panel rather than
+   shrinking the primary button below a usable size. */
+.commit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.commit-actions__spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.commit-actions__generate {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+/* Keep the footer compact when the list and diff panes are stacked. */
+.workspace--stacked .commit-card {
+  padding: 8px 10px 10px;
+  gap: 6px;
+}
+
+.workspace--stacked .commit-header {
+  display: none;
+}
+
+.workspace--stacked .commit-textarea {
+  min-height: 44px;
+}
+
+.workspace--stacked .commit-actions__generate .btn:first-child {
+  display: none;
+}
+
+/* Narrow: the primary action takes the whole line. Left content-sized it
+   wrapped alone and looked like a stray chip under the row rather than the
+   button the whole footer exists for. */
+.changes-page[data-layout='narrow'] .btn-commit-primary {
+  order: 1;
+  flex: 1 1 100%;
+}
+
+.changes-page[data-layout='narrow'] .commit-actions__generate {
+  margin-left: auto;
 }
 
 .checkbox-label {
@@ -432,44 +596,540 @@ body,
   font-family: var(--font-mono);
 }
 
-/* Session & File groups */
-.group-card {
-  border: 1px solid var(--border-primary);
-  border-radius: 8px;
-  background: var(--bg-primary);
+/* ---------------------------------------------------------------------------
+   Changes page (see components/ChangesPage.tsx)
+
+   One screen: a fixed stats/tools bar, the only scrolling region (the change
+   list), and a fixed commit box. The page owns that geometry so the commit box
+   is reachable without scrolling past a thousand rows — a sticky box inside a
+   page-level scrollport would sit on top of the rows instead.
+
+   Rows are deliberately dense (24px) and borderless: this is a tree of files,
+   not a stack of cards. Selection is carried by a tinted row plus a left bar,
+   the same language the overview's commit list uses, so the two lists read as
+   one panel.
+   ------------------------------------------------------------------------- */
+
+.changes-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
-.group-card.current {
-  border-color: var(--text-info);
+/* The list is the page's only scrollport, in every layout mode. The stats bar,
+   the tool row and the commit box stay put around it: the commit box at the
+   end of a thousand rows is only reachable by scrolling past all of them. */
+.changes-page__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0 8px;
 }
 
-.group-header {
+/* --- stats bar ---------------------------------------------------------- */
+
+.stats-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  min-height: 34px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+}
+
+.stats-bar__chips {
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 8px 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stats-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* The file count is the headline number: no fill, larger type, primary text. */
+.stats-chip--count {
+  background: transparent;
+  padding-left: 0;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.stats-chip--lines {
+  font-family: var(--font-mono);
+  background: var(--bg-tertiary);
+}
+
+.stats-add {
+  color: var(--text-success);
+  font-weight: 600;
+}
+
+.stats-del {
+  color: var(--text-danger);
+  font-weight: 600;
+}
+
+.stats-chip--staged {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+
+.stats-chip--modified {
+  background: var(--bg-warning);
+  color: var(--text-warning);
+}
+
+.stats-chip--untracked {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.stats-chip--conflict {
+  background: var(--bg-danger);
+  color: var(--text-danger);
+}
+
+/* A caveat about the numbers ("simplified", "includes binary"): muted and
+   dotted-underlined, because it qualifies the chips beside it rather than
+   being one of them. */
+.stats-chip__note {
+  color: var(--text-tertiary);
+  font-size: 11px;
+  white-space: nowrap;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+.stats-bar__meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stats-time {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.stats-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  /* Trailing on its own row once the chips and times claim the first: the
+     tools are the one part of the bar that must never be clipped. */
+  margin-left: auto;
+}
+
+/* Narrow: chips → tools → timestamps. The tools sit directly under the chips
+   they act on, and the timestamps (least actioned information on the page)
+   take the last line instead of pushing the eight icon buttons one row down. */
+.changes-page[data-layout='narrow'] .stats-bar__actions {
+  order: 0;
+  margin-left: 0;
+}
+
+.changes-page[data-layout='narrow'] .stats-bar__meta {
+  order: 1;
+  flex-basis: 100%;
+  margin-left: 0;
+}
+
+/* --- tool row ----------------------------------------------------------- */
+
+.change-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.change-toolbar__spacer {
+  flex: 1;
+  min-width: 4px;
+}
+
+/* One square control per action. The label lives in `title`/`aria-label`: at
+   320px eight labelled buttons wrap into three rows and eat the list's height. */
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.12s, color 0.12s;
+}
+
+.tool-btn:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.tool-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.tool-btn:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: -2px;
+}
+
+.tool-btn--danger:hover:not(:disabled) {
+  background: var(--bg-danger);
+  color: var(--text-danger);
+}
+
+.tool-btn--sm {
+  width: 22px;
+  height: 22px;
+}
+
+/* The view switch reads as a pressed control: it changes presentation rather
+   than performing an action, so a flat glyph would look like one more verb. */
+.change-toolbar__view {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.change-toolbar__view:hover:not(:disabled) {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+/* --- rows --------------------------------------------------------------- */
+
+.change-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A group header is a quiet caption, not a card: the file rows are the
+   content, and a framed header per group turned four short lists into four
+   stacked cards that pushed the commit box off screen. */
+.change-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 2px 12px 2px 6px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-secondary);
-  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  /* Not sticky: sticky siblings at the same `top` overlap instead of stacking,
+     so the second header slid over the first and left a sliver of it showing.
+     A 26px header repeating every few rows is not worth that artifact. */
 }
 
-.group-title-wrap {
-  display: flex;
+.change-head--current {
+  box-shadow: inset 2px 0 0 var(--text-info);
+}
+
+.change-head__fold {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: none;
 }
 
-.group-title {
+.change-head__fold:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.change-head__title {
   font-weight: 600;
-  font-size: 12px;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
+
+.change-head__count {
+  flex: none;
+  min-width: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-head__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.change-dir {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding-right: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.change-dir:hover {
+  background: var(--bg-secondary);
+}
+
+.change-dir__fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: none;
+}
+
+.change-dir__fold:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.change-dir__icon {
+  color: var(--text-tertiary);
+}
+
+.change-dir__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.change-dir__count {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  font-size: 10px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.change-dir__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  visibility: hidden;
+}
+
+.change-dir:hover .change-dir__actions,
+.change-dir:focus-within .change-dir__actions {
+  visibility: visible;
+}
+
+.change-row {
+  display: flex;
+}
+
+.change-row__main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding-right: 8px;
+  font-size: 12px;
+}
+
+.change-row__main:hover {
+  background: var(--bg-secondary);
+}
+
+/* Selected rows get a tint, not a highlight block. The whole list is selected
+   by default (the current session's files), so a saturated fill turned the
+   entire panel into a blue slab; the checkbox carries the state and the tint
+   only groups the picked rows together. */
+.change-row__main--selected {
+  background: color-mix(in srgb, var(--text-info) 4%, transparent);
+}
+
+.change-row__main--selected:hover {
+  background: color-mix(in srgb, var(--text-info) 10%, transparent);
+}
+
+.change-check {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--text-info);
+  cursor: pointer;
+}
+
+.change-check:disabled {
+  cursor: not-allowed;
+}
+
+/* Status letter: colour carries the kind, the letter carries it again for
+   anyone who cannot rely on colour. */
+.change-status {
+  flex: none;
+  /* Two letters wide: `MM` (staged + worktree) must not wrap or clip. */
+  min-width: 16px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.change-status--modified {
+  color: var(--text-warning);
+}
+
+.change-status--added,
+.change-status--untracked {
+  color: var(--text-success);
+}
+
+.change-status--deleted {
+  color: var(--text-danger);
+}
+
+.change-status--renamed {
+  color: var(--text-info);
+}
+
+.change-status--conflict {
+  color: var(--text-danger);
+}
+
+/* The path is the row's main control: the name never truncates, the directory
+   (which the tree already shows) is what ellipsizes. */
+.change-row__path {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.change-row__path:hover .change-row__name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.change-row__path:focus-visible {
+  outline: 2px solid var(--ring-primary);
+  outline-offset: 1px;
+}
+
+.change-row__name {
+  flex: none;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.change-row__dir {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.change-row__from {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* Row actions occupy a fixed lane and only become visible on hover: always-on
+   glyph clusters in every row read as a button grid and steal the path's
+   width. Focus-within keeps them reachable from the keyboard. */
+.change-row__actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  visibility: hidden;
+}
+
+.change-row__main:hover .change-row__actions,
+.change-row__main:focus-within .change-row__actions,
+.change-row__main--selected .change-row__actions {
+  visibility: visible;
+}
+
+/* --- legacy shared bits still used by the stash overlay ------------------ */
 
 .file-list {
   display: flex;
@@ -510,10 +1170,8 @@ body,
   flex-shrink: 0;
 }
 
-/* Compact status pills used by the session / branch / history lists. */
-.badge-session,
-.badge-staged,
-.badge-warn {
+/* Session badge: the stash ref and an unassigned session both use this. */
+.badge-session {
   display: inline-flex;
   align-items: center;
   padding: 0 5px;
@@ -523,83 +1181,12 @@ body,
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
-}
-
-.badge-session {
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-family: var(--font-mono);
 }
 
-.badge-staged {
-  background: var(--bg-success);
-  color: var(--text-success);
-}
-
-.badge-warn {
-  background: var(--bg-warning);
-  color: var(--text-warning);
-}
-
-/* Live-session indicator dot. */
-.dot-current {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-success);
-  flex-shrink: 0;
-}
-
-.status-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 4px;
-  border-radius: 4px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.status-M {
-  background: var(--bg-warning);
-  color: var(--text-warning);
-}
-
-.status-A,
-.status-untracked {
-  background: var(--bg-success);
-  color: var(--text-success);
-}
-
-.status-D {
-  background: var(--bg-danger);
-  color: var(--text-danger);
-}
-
-.status-R {
-  background: var(--bg-info);
-  color: var(--text-info);
-}
-
-.file-path-btn {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  text-align: left;
-  cursor: pointer;
-  padding: 0;
-  font: inherit;
-}
-
+/* File name in the stash overlay. */
 .file-name {
   font-weight: 500;
   white-space: nowrap;
@@ -607,15 +1194,7 @@ body,
   text-overflow: ellipsis;
 }
 
-.file-dir {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Inputs */
+/* Inputs *//* Inputs */
 .inline-form {
   display: flex;
   gap: 6px;
@@ -639,6 +1218,7 @@ body,
 .diff-overlay {
   position: fixed;
   inset: 0;
+  padding-bottom: var(--host-composer-clearance);
   background: rgba(0, 0, 0, 0.38);
   display: flex;
   flex-direction: column;
@@ -735,7 +1315,7 @@ body,
   position: fixed;
   left: 12px;
   right: 12px;
-  bottom: 12px;
+  bottom: calc(12px + var(--host-composer-clearance));
   padding: 8px 12px;
   border-radius: 8px;
   font-size: 12px;
@@ -784,4 +1364,1388 @@ body,
   background: var(--bg-warning);
   border-color: var(--text-warning);
   color: var(--text-warning);
+}
+
+/* ---------------------------------------------------------------------------
+   Layout modes (see src/ui/layout.ts)
+
+   wide    : list and diff side by side
+   stacked : list above, diff below, drag ratio shared across tabs
+   narrow  : the pre-existing single column; the diff opens in the drawer
+   ------------------------------------------------------------------------- */
+
+.main-body--wide,
+.main-body--stacked {
+  /* The two-pane layouts manage their own scrolling, so the body must not
+     scroll (that would give two nested scrollbars). */
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+
+/* The changes page manages its own geometry (one scrolling list between two
+   fixed bars) in every layout mode, so the body must not add a second scroll
+   container or padding it would have to fight. */
+.main-body--changes {
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  min-height: 0;
+}
+
+.main-body--settings {
+  overflow-y: auto;
+  padding: 16px 12px;
+}
+
+.settings-page {
+  width: min(100%, 640px);
+  margin-inline: auto;
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  padding: 14px;
+}
+
+.settings-label {
+  font-weight: 600;
+}
+
+.settings-rule-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 0 4px;
+  border: 0;
+}
+
+.settings-rule-sources legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.settings-rule-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+}
+
+.settings-section .commit-textarea:focus-visible {
+  border-color: var(--ring-primary);
+}
+
+.settings-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  /* `--split-pct` is set inline from the persisted ratio; the divider and the
+     list pane both read it, so one value keeps them in sync. */
+  --split-pct: 55%;
+}
+
+.workspace--wide {
+  flex-direction: row;
+}
+
+.workspace--stacked {
+  flex-direction: column;
+}
+
+.workspace--wide .workspace__list {
+  /* The list owns exactly the split fraction of the width. `flex: none` keeps
+     grow/shrink out of the equation: with either, the pane would absorb part of
+     the leftover space and the divider would drift away from the pointer. */
+  flex: none;
+  width: var(--split-pct);
+}
+
+.workspace--stacked .workspace__list {
+  flex: none;
+  height: var(--split-pct);
+}
+
+.workspace__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+}
+
+.workspace--wide .workspace__list {
+  min-width: 240px;
+}
+
+.workspace--stacked .workspace__list {
+  min-height: 120px;
+}
+
+.workspace__diff {
+  display: flex;
+  flex-direction: column;
+  /* The only pane that grows: it always takes whatever the list leaves. */
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+}
+
+.workspace--stacked .workspace__diff {
+  border-left: none;
+  border-top: 1px solid var(--border-primary);
+}
+
+/* Divider. Its hit area is wider than its visible hairline so it is easy to
+   grab without looking like a heavy bar. */
+.split-handle {
+  flex: 0 0 5px;
+  position: relative;
+  background: var(--border-primary);
+  touch-action: none;
+  outline: none;
+}
+
+.split-handle:hover,
+.split-handle:focus-visible {
+  background: var(--text-info);
+}
+
+.split-handle--row {
+  cursor: col-resize;
+  width: 5px;
+}
+
+.split-handle--column {
+  cursor: row-resize;
+  height: 5px;
+}
+
+/* Widen the grab area without widening the visible line. */
+.split-handle::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+
+/* While dragging, the resize cursor must win everywhere — over the panes, the
+   buttons and the text. `body { cursor }` alone loses to every element that
+   sets its own, so the descendant rule is the one that actually works. */
+body.splitting,
+body.splitting * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+body.splitting[data-split-axis='column'],
+body.splitting[data-split-axis='column'] * {
+  cursor: row-resize !important;
+}
+
+/* Inline diff pane (wide / stacked). */
+.diff-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.diff-pane__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+  flex-shrink: 0;
+}
+
+.diff-placeholder {
+  padding: 16px 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---------------------------------------------------------------------------
+   Commit box (see components/CommitBox.tsx)
+
+   It is the page's footer: pinned to the bottom of the changes page so it is
+   always reachable, and a compact card rather than a pane, because the list —
+   not the commit a user writes once per turn — is what needs the height.
+   ------------------------------------------------------------------------- */
+
+.commit-card {
+  flex-shrink: 0;
+  border: 1px solid var(--border-primary);
+  border-top-color: var(--border-primary);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* The commit box is the page's footer: it stays under the list at every width,
+   separated by a rule rather than a gap so it reads as a bar, not a card
+   floating in the scroll area. */
+.changes-page > .commit-card {
+  margin: 0;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  padding: 10px 12px 12px;
+}
+
+/* ---------------------------------------------------------------------------
+   Git 总览 (see src/ui/components/OverviewTab.tsx)
+
+   Three columns, IDE style: refs / history / the selected commit. The column
+   widths are fixed floors with the history taking the remainder, so a narrow
+   wide-mode panel keeps the commit subject readable instead of squeezing all
+   three proportionally into nothing.
+   ------------------------------------------------------------------------- */
+
+.overview {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+/* Narrow panels keep the single-column drill-in: list first, then the commit
+   detail behind a back bar. Three columns in ~340px are unusable. */
+.overview--narrow {
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* Stacked: refs + history share the top band, the commit detail spans the
+   width below. Three side-by-side columns in ~700px truncate every subject. */
+.overview--stacked {
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.overview__band {
+  display: flex;
+  flex: 1 1 55%;
+  min-height: 0;
+  min-width: 0;
+  border-bottom: 1px solid var(--border-primary);
+  overflow: hidden;
+}
+
+.overview--stacked .ref-column {
+  flex: 0 1 170px;
+}
+
+.overview--stacked .overview__detail {
+  flex: 1 1 45%;
+  border-left: none;
+}
+
+.overview__detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1 1 0;
+  border-left: 1px solid var(--border-primary);
+  overflow: hidden;
+}
+
+.overview--narrow .overview__detail {
+  border-left: none;
+  border-top: 1px solid var(--border-primary);
+  overflow: visible;
+}
+
+.overview__back {
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+}
+
+/* --- left column: branches & tags --------------------------------------- */
+
+.ref-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 0 1 196px;
+  border-right: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+}
+
+.overview--narrow .ref-column {
+  flex: none;
+  max-height: 40vh;
+  border-right: none;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.ref-column__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px 4px 10px;
+  flex-shrink: 0;
+}
+
+.ref-column__title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.ref-column__create {
+  padding: 0 8px 6px;
+  flex-shrink: 0;
+}
+
+.ref-column__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 6px;
+}
+
+.ref-column__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border: none;
+  border-top: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ref-column__foot:hover {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.ref-group {
+  padding: 2px 0;
+}
+
+.ref-group__head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 3px 10px;
+  border: none;
+  background: none;
+  color: var(--text-tertiary);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ref-group__head:hover {
+  color: var(--text-secondary);
+}
+
+.ref-group__chev {
+  flex: none;
+  width: 9px;
+  text-align: center;
+}
+
+.ref-group__title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-group__count {
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.ref-group__empty {
+  padding: 2px 10px 4px 24px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* Rows keep their left corners square so the selection bar sits flush with the
+   panel edge; only the trailing end is rounded. */
+.ref-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 6px 3px 18px;
+  border-radius: 0 6px 6px 0;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.ref-row:hover {
+  background: var(--bg-secondary);
+}
+
+.ref-row--active,
+.ref-row--active:hover {
+  background: var(--bg-info);
+}
+
+.ref-row--active .ref-row__name {
+  color: var(--text-info);
+  font-weight: 600;
+}
+
+.ref-row__main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ref-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.ref-row--current .ref-row__name {
+  font-weight: 600;
+}
+
+/* The switch button only appears on hover: a pill on every row would turn the
+   list into a button grid. */
+.ref-row__action {
+  flex: none;
+  opacity: 0;
+}
+
+.ref-row:hover .ref-row__action,
+.ref-row:focus-within .ref-row__action {
+  opacity: 1;
+}
+
+.ref-glyph {
+  flex: none;
+  width: 12px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.ref-glyph--branch {
+  color: var(--text-warning);
+}
+
+.ref-glyph--tag {
+  color: var(--text-success);
+}
+
+.ref-glyph--remote {
+  color: var(--text-info);
+  opacity: 0.85;
+}
+
+.ref-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  max-width: 9em;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.ref-chip--branch {
+  background: var(--bg-info);
+  color: var(--text-info);
+}
+
+.ref-chip--remote {
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.ref-chip--tag {
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+
+/* The checked-out branch wears the accent fill so it reads differently from
+   the row currently being *followed*, which is only highlighted. */
+.ref-chip--head {
+  background: var(--text-success);
+  color: var(--bg-primary);
+  border-radius: 4px;
+  font-size: 9.5px;
+  letter-spacing: 0.02em;
+}
+
+/* --- middle column: history --------------------------------------------- */
+
+.history-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-width: 120px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.overview--narrow .history-column {
+  flex: none;
+  max-height: 55vh;
+}
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-secondary);
+  min-width: 0;
+}
+
+.history-search {
+  flex: 1 1 80px;
+  min-width: 60px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.history-search:focus {
+  border-color: var(--ring-primary);
+}
+
+.history-select {
+  flex: none;
+  max-width: 110px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  outline: none;
+}
+
+/* Scroll container for a virtualised list. The spacer carries the full height
+   and the rows are absolutely positioned inside it, so the scrollbar is honest
+   while only the visible slice is mounted. */
+.history-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  outline: none;
+}
+
+.history-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.history-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.history-more {
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+}
+
+/* One commit row. `height` here is the contract with `COMMIT_ROW_H` in
+   HistoryList.tsx: the virtual window maths assumes the two agree exactly. */
+.commit-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding-right: 8px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.commit-row:hover {
+  background: var(--bg-secondary);
+}
+
+.commit-row--active,
+.commit-row--active:hover {
+  background: var(--bg-info);
+}
+
+.commit-row__graph {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  align-self: stretch;
+}
+
+.commit-row__refs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+}
+
+.commit-row__subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commit-row--active .commit-row__subject {
+  font-weight: 500;
+}
+
+.commit-row__hash {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.commit-row__author {
+  flex: none;
+  max-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.commit-row__date {
+  flex: none;
+  min-width: 56px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- commit graph ------------------------------------------------------- */
+
+.commit-graph {
+  display: block;
+  flex: none;
+}
+
+.commit-graph__edge {
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.commit-graph__edge--boundary {
+  stroke-dasharray: 2 2;
+  opacity: 0.7;
+}
+
+.commit-graph__dot {
+  fill: var(--bg-primary);
+  stroke-width: 1.6;
+}
+
+.commit-graph__dot--merge {
+  fill: var(--bg-primary);
+  stroke-width: 2;
+}
+
+.commit-graph__dot--active {
+  fill: currentColor;
+}
+
+/* Lane palette. Six is enough for any real repository's first screen; the
+   layout wraps colours modulo this count. */
+:root {
+  --graph-1: #4c8dff;
+  --graph-2: #2ea043;
+  --graph-3: #d29922;
+  --graph-4: #bc4c00;
+  --graph-5: #a371f7;
+  --graph-6: #1fb8a6;
+}
+
+[data-theme='dark'] {
+  --graph-1: #58a6ff;
+  --graph-2: #3fb950;
+  --graph-3: #d29922;
+  --graph-4: #f0883e;
+  --graph-5: #bc8cff;
+  --graph-6: #39d2c0;
+}
+
+/* --- right column: the selected commit ---------------------------------- */
+
+.commit-detail {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.commit-detail--empty {
+  align-items: center;
+  justify-content: center;
+  padding: 24px 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+
+.commit-detail__files {
+  flex: 1 1 50%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-bottom: 1px solid var(--border-secondary);
+  padding-bottom: 4px;
+}
+
+.commit-detail__summary {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.commit-detail__count {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.commit-detail__add {
+  color: var(--text-success);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.commit-detail__del {
+  color: var(--text-danger);
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.commit-detail__note {
+  color: var(--text-tertiary);
+}
+
+.commit-detail__tools {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.commit-detail__hint {
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.commit-detail__error {
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--text-danger);
+}
+
+.commit-detail__message {
+  flex: 1 1 50%;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+}
+
+.commit-detail__subject {
+  font-weight: 600;
+  font-size: 12.5px;
+  margin-bottom: 6px;
+  word-break: break-word;
+}
+
+.commit-detail__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.commit-detail__body {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+/* File tree rows inside the commit detail. */
+.file-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding-right: 8px;
+  height: 24px;
+  border: none;
+  background: none;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.file-tree-row:hover {
+  background: var(--bg-secondary);
+}
+
+.file-tree-row--dir {
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+/* A file row is the leaf: no chevron slot, so the status letter takes its
+   place at the same inset and the names line up down the tree. */
+.file-tree-row--file {
+  font-size: 12px;
+}
+
+.file-tree-row--active,
+.file-tree-row--active:hover {
+  background: var(--bg-info);
+}
+
+.file-tree-row__chev {
+  flex: none;
+  width: 10px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+.file-tree-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tree-row__count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Status letter in front of a changed file. Colour carries the kind and the
+   letter carries it again for anyone who cannot rely on colour. */
+.commit-status {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.commit-status--added {
+  color: var(--text-success);
+}
+
+.commit-status--modified {
+  color: var(--text-warning);
+}
+
+.commit-status--deleted {
+  color: var(--text-danger);
+}
+
+.commit-status--renamed {
+  color: var(--text-info);
+}
+
+.commit-status--conflict {
+  color: var(--text-danger);
+}
+
+/* --- overlays (stash shelf) --------------------------------------------- */
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.38);
+}
+
+.overlay__panel {
+  display: flex;
+  /* The stash shelf is a narrow list, not a reading surface: 560px would leave
+     the message column mostly empty. */
+  max-width: 480px;
+  flex-direction: column;
+  width: 100%;
+  max-height: 80vh;
+  min-height: 0;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+}
+
+.overlay__panel--stash {
+  max-width: 480px;
+}
+
+.overlay__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.overlay__form {
+  flex-shrink: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.overlay__empty {
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.overlay__list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---------------------------------------------------------------------------
+   History actions (revert / reset / tag), see components/HistoryActions.tsx
+
+   All three are confirm-gated. The dialogs state what will happen in plain
+   words rather than restating the button's label, because the destructive part
+   of a reset is never obvious from the word "reset".
+   ------------------------------------------------------------------------- */
+
+/* The action bar sits between the commit subject and its metadata: it acts on
+   the commit, so it belongs with the subject, not buried under the file tree. */
+.commit-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.btn-danger-solid {
+  background: var(--text-danger);
+  border-color: var(--text-danger);
+  color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--text-danger);
+}
+
+/* Confirmation dialogs are narrower than the stash shelf: a single decision
+   with a couple of sentences, not a browsable list. */
+.overlay__panel--confirm {
+  max-width: 460px;
+}
+
+.overlay__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+}
+
+.overlay__lede {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.overlay__lede strong {
+  color: var(--text-primary);
+}
+
+/* The commit being acted on, quoted so the dialog is self-contained: the user
+   should not have to remember which row they clicked behind a scrim. */
+.confirm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-secondary);
+  border-radius: 6px;
+  background: var(--bg-secondary);
+}
+
+.confirm-card__subject {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.confirm-card__meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.overlay__note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-tertiary);
+}
+
+.overlay__hint {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.overlay__error {
+  padding: 7px 9px;
+  border: 1px solid var(--text-danger);
+  border-radius: 6px;
+  background: var(--bg-danger);
+  color: var(--text-danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+/* The loss list for a hard reset. It is the one thing that must be readable
+   before the confirm button is reachable, so it gets its own danger frame. */
+.overlay__danger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--text-danger);
+  border-radius: 6px;
+  background: var(--bg-danger);
+}
+
+.overlay__danger-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-danger);
+}
+
+.overlay__file-list {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.overlay__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.overlay__field-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.overlay__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-secondary);
+  background: var(--bg-secondary);
+}
+
+/* Reset mode picker: three stacked choices, each stating its own consequence.
+   A single "reset" button would hide the difference between keeping and
+   destroying uncommitted work. */
+.reset-modes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.reset-mode {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-primary);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reset-mode:hover {
+  background: var(--bg-secondary);
+}
+
+.reset-mode--active {
+  border-color: var(--text-info);
+  background: var(--bg-info);
+}
+
+.reset-mode--danger.reset-mode--active {
+  border-color: var(--text-danger);
+  background: var(--bg-danger);
+}
+
+.reset-mode__label {
+  flex: none;
+  min-width: 46px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.reset-mode--danger .reset-mode__label {
+  color: var(--text-danger);
+}
+
+.reset-mode__desc {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* ---------------------------------------------------------------------------
+   Icons (see components/Icon.tsx)
+
+   16px line icons drawn inline: the panel is a single self-contained HTML file
+   with no icon font, and the host injects none. `currentColor` is what makes
+   them work on both a normal and a primary-filled button without a second set.
+   ------------------------------------------------------------------------- */
+
+.icon {
+  display: inline-block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  /* Baseline-aligning an inline SVG needs the same vertical nudge a glyph does;
+     without it the icon sits ~1px below the text's optical centre. */
+  vertical-align: -3px;
+  color: inherit;
+  pointer-events: none;
+}
+
+/* Inside a button: slightly smaller so a 12px label is not dwarfed. */
+.icon--button {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2.5px;
+}
+
+/* Inline with running text (a pill, a title): match the text's cap height. */
+.icon--inline {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+}
+
+/* A refresh in flight: the icon turns, so a silent no-change result still
+   reads as an action that ran. */
+.icon--spin {
+  animation: icon-spin 0.9s linear infinite;
+}
+
+@keyframes icon-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Icons used as a button's only content (stage / unstage / discard) read as a
+   control, so they get a comfortably sized hit target rather than a 16px dot. */
+.btn > .icon:only-child {
+  width: 15px;
+  height: 15px;
+  vertical-align: -3px;
+}
+
+.ref-glyph .icon {
+  width: 12px;
+  height: 12px;
+  vertical-align: -2px;
+}
+
+/* The ref-kind tints now apply to the stroke, which is the icon's only colour. */
+.ref-glyph--branch .icon {
+  color: var(--text-warning);
+}
+
+.ref-glyph--tag .icon {
+  color: var(--text-success);
+}
+
+.ref-glyph--remote .icon {
+  color: var(--text-info);
+  opacity: 0.85;
+}
+
+/* Dialog titles carry an icon; keep it on the text's baseline. */
+.overlay__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The "simplified" caveat is a flag, not a footnote: it tells the reader the
+   line counts beside it are a floor, so it keeps a dotted underline to mark it
+   as the thing to hover. */
+.stats-chip__note--partial {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  line-height: 20px;
 }

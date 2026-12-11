@@ -4,9 +4,21 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanModelCommitOutput, generateAiCommitDraft } from '../src/server/ai-draft.js';
-import { TOOL_DEFINITIONS, handleToolCall, resolveTargetRepo } from '../src/server/tools.js';
+import {
+  LIVE_REPO_TTL_MS,
+  TOOL_DEFINITIONS,
+  handleToolCall,
+  isActiveRepoFresh,
+  isWorkspaceObservationFresh,
+  resolveTargetRepo,
+} from '../src/server/tools.js';
 import { runGit } from '../src/shared/git.js';
 import { PluginStore } from '../src/shared/store.js';
+
+const SERVER_SOURCE = fs.readFileSync(
+  path.resolve(process.cwd(), 'src/server/tools.ts'),
+  'utf8',
+);
 
 const tempDirs: string[] = [];
 const servers: http.Server[] = [];
@@ -213,7 +225,7 @@ describe('background AI commit draft & repo resolution', () => {
     expect(cleanModelCommitOutput('Commit message:\n\n```text\nfix: demo\n```')).toBe('fix: demo');
   });
 
-  it('prioritizes MCP roots and projectRepoMap over stale lastSelectedRepo and ignores pluginRoot cwd', async () => {
+  it('prioritizes MCP roots and projectRepoMap over lastSelectedRepo', async () => {
     const repoA = await createTempRepo('agy-git-repo-a-');
     const repoB = await createTempRepo('agy-git-repo-b-');
     const dataDir = createTempDir('agy-git-resolve-data-');
@@ -230,17 +242,23 @@ describe('background AI commit draft & repo resolution', () => {
       projectId: 'proj-b',
       conversationIdForRepo: 'conv-b',
     });
-    // Simulate stale activeRepoRoot back to repoA
+    // A different conversation's observation, with no conversation id supplied:
+    // only the project mapping can answer this one.
+    store.updateRuntime({ activeRepoRoot: repoA });
+    store.updateRuntime({ activeRepoRoot: repoB, conversationIdForRepo: 'conv-other' });
     store.updateRuntime({ activeRepoRoot: repoA });
 
-    // 1. projectId maps to repoB even when lastSelectedRepo and activeRepoRoot are repoA
+    // 1. projectId maps to repoB even when lastSelectedRepo is repoA
     const byProject = await resolveTargetRepo(store, undefined, {
       projectId: 'proj-b',
       skipRemoteLookup: true,
+      skipDiscovery: true,
+      // Pretend the hook has not reported anything for this session yet.
+      conversationId: 'conv-unknown',
     });
     expect(byProject).toBe(repoB);
 
-    // 2. roots/list takes priority over mapped projectId and stale activeRepoRoot
+    // 2. roots/list takes priority over mapped projectId and a stale observation
     const byRoots = await resolveTargetRepo(store, undefined, {
       roots: [repoA],
       projectId: 'proj-b',
@@ -259,5 +277,340 @@ describe('background AI commit draft & repo resolution', () => {
       { skipRemoteLookup: true },
     );
     expect(store.getPrefs().lastSelectedRepo).toBe(repoA);
+  });
+});
+
+/**
+ * Regression: the panel used to open a repository from another project.
+ *
+ * The project id this server reads comes from an environment variable frozen
+ * when the process spawned. The hook, meanwhile, observes the session's real
+ * cwd on every invocation and rewrites `activeRepoRoot`. When the mapping for
+ * the frozen project id was consulted first, the panel kept resolving to
+ * whatever repository the editor was in hours earlier — even though the hook
+ * had *already recorded the correct root* for this conversation.
+ */
+describe('repository resolution follows the live session', () => {
+  it('prefers the conversation the hook just recorded over the frozen project map', async () => {
+    const stale = await createTempRepo('agy-git-stale-');
+    const live = await createTempRepo('agy-git-live-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-live-'));
+
+    // Long ago, project `proj-A` was used from the `stale` repository.
+    store.updateRuntime({
+      activeRepoRoot: stale,
+      projectId: 'proj-A',
+      conversationIdForRepo: 'conv-old',
+      activeRepoSeenAt: new Date(Date.now() - 48 * 60 * 60_000).toISOString(),
+    });
+
+    // This session: the hook saw the user working in `live` and recorded it.
+    store.updateRuntime({ activeRepoRoot: live, conversationIdForRepo: 'conv-now' });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      conversationId: 'conv-now',
+      // The MCP process still carries the old project id in its environment.
+      projectId: 'proj-A',
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(live);
+  });
+
+  it('prefers the hook observation over the frozen env project mapping', async () => {
+    const stale = await createTempRepo('agy-git-stale2-');
+    const live = await createTempRepo('agy-git-live2-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-fresh-'));
+
+    store.updateRuntime({ activeRepoRoot: stale, projectId: 'proj-X' });
+    store.updateRuntime({ activeRepoRoot: live });
+
+    // The project id comes from the server's environment, captured at spawn —
+    // not from this call. That is the only case the observation outranks.
+    const previous = process.env.ANTIGRAVITY_PROJECT_ID;
+    process.env.ANTIGRAVITY_PROJECT_ID = 'proj-X';
+    try {
+      const resolved = await resolveTargetRepo(store, undefined, {
+        skipRemoteLookup: true,
+        skipDiscovery: true,
+      });
+      expect(resolved).toBe(live);
+    } finally {
+      if (previous === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID;
+      else process.env.ANTIGRAVITY_PROJECT_ID = previous;
+    }
+  });
+
+  it('lets a live project id from this call outrank the observation', async () => {
+    // `ctx.projectId` is attached to *this* request by the host: it says which
+    // project the user is in now, so it is not the frozen kind and must win.
+    const observed = await createTempRepo('agy-git-obs-');
+    const liveProject = await createTempRepo('agy-git-liveproj-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-liveproj-'));
+
+    store.updateRuntime({ activeRepoRoot: liveProject, projectId: 'proj-live' });
+    store.updateRuntime({ activeRepoRoot: observed });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      projectId: 'proj-live',
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(liveProject);
+  });
+
+  it('still trusts the hook observation over a frozen mapping even when the stamp is old', async () => {
+    // The hook process is spawned per invocation and reads the live
+    // environment, while this server's project id was frozen at spawn. Age
+    // cannot make the frozen one more trustworthy, so the observation wins
+    // regardless — an age gate would leave existing installs on the wrong
+    // answer until their next hook fired.
+    const mapped = await createTempRepo('agy-git-mapped-');
+    const observed = await createTempRepo('agy-git-old-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-old-'));
+
+    store.updateRuntime({ activeRepoRoot: mapped, projectId: 'proj-Y' });
+    store.updateRuntime({
+      activeRepoRoot: observed,
+      activeRepoSeenAt: new Date(Date.now() - (LIVE_REPO_TTL_MS + 60_000)).toISOString(),
+    });
+
+    const previous = process.env.ANTIGRAVITY_PROJECT_ID;
+    process.env.ANTIGRAVITY_PROJECT_ID = 'proj-Y';
+    try {
+      const resolved = await resolveTargetRepo(store, undefined, {
+        skipRemoteLookup: true,
+        skipDiscovery: true,
+      });
+      expect(resolved).toBe(observed);
+    } finally {
+      if (previous === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID;
+      else process.env.ANTIGRAVITY_PROJECT_ID = previous;
+    }
+  });
+
+  it('keeps an explicit repoPath above everything else', async () => {
+    const explicit = await createTempRepo('agy-git-explicit-');
+    const other = await createTempRepo('agy-git-other-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-explicit-'));
+    store.updateRuntime({ activeRepoRoot: other, projectId: 'proj-Z' });
+
+    const resolved = await resolveTargetRepo(store, explicit, {
+      projectId: 'proj-Z',
+      roots: [other],
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(explicit);
+  });
+
+  it('reports an observation as stale after the TTL and fresh inside it', () => {
+    const now = Date.now();
+    expect(
+      isActiveRepoFresh({ activeRepoRoot: '/tmp/x', activeRepoSeenAt: new Date(now).toISOString() }, now),
+    ).toBe(true);
+    expect(
+      isActiveRepoFresh(
+        { activeRepoRoot: '/tmp/x', activeRepoSeenAt: new Date(now - LIVE_REPO_TTL_MS - 1).toISOString() },
+        now,
+      ),
+    ).toBe(false);
+    // No timestamp at all (a record written by an older version) is stale, not
+    // fresh: an unverifiable observation must not outrank a real mapping.
+    expect(isActiveRepoFresh({ activeRepoRoot: '/tmp/x' }, now)).toBe(false);
+    // A clock skewed far into the future is unusable rather than eternal.
+    expect(
+      isActiveRepoFresh(
+        { activeRepoRoot: '/tmp/x', activeRepoSeenAt: new Date(now + 5 * 60_000).toISOString() },
+        now,
+      ),
+    ).toBe(false);
+  });
+});
+
+/**
+ * Regression: a session that moved to a non-repository folder kept showing the
+ * last repository it had been in. The hook had already reported "no repo here",
+ * but the old value was still in the runtime file and every fallback below it
+ * happily answered with a project the user had left.
+ */
+describe('repository resolution stops when the session has left git', () => {
+  it('reports nothing rather than a remembered repository', async () => {
+    const previous = await createTempRepo('agy-git-left-');
+    const plainDir = createTempDir('agy-git-plain-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-left-'));
+
+    store.updateRuntime({ activeRepoRoot: previous, projectId: 'proj-P' });
+    // The hook now sees a directory with no repository in it.
+    store.updateRuntime({ activeRepoRoot: null, activeWorkspacePath: plainDir });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      projectId: 'proj-P',
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBeNull();
+  });
+
+  it('still answers an explicit repoPath', async () => {
+    // The model may legitimately ask about a repository by name; that is a
+    // direct instruction, not an inference from where the user happens to be.
+    const explicit = await createTempRepo('agy-git-explicit2-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-explicit2-'));
+    store.updateRuntime({ activeRepoRoot: null, activeWorkspacePath: createTempDir('agy-git-plain2-') });
+
+    const resolved = await resolveTargetRepo(store, explicit, {
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(explicit);
+  });
+
+  it('forgets the old root once the hook reports none', async () => {
+    const previous = await createTempRepo('agy-git-forget-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-forget-'));
+    store.updateRuntime({ activeRepoRoot: previous });
+    expect(store.getRuntime().activeRepoRoot).toBe(previous);
+
+    store.updateRuntime({ activeRepoRoot: null, activeWorkspacePath: '/tmp' });
+    expect(store.getRuntime().activeRepoRoot).toBeUndefined();
+    // The observation timestamp survives: "we asked and there was none" must
+    // still count as fresh, or the next call would go back to guessing.
+    expect(isWorkspaceObservationFresh(store.getRuntime())).toBe(true);
+  });
+
+  it('leaves the observation untouched when the hook has no opinion', async () => {
+    // `undefined` means the hook could not tell; it must not erase a root the
+    // previous invocation resolved correctly.
+    const repoA = await createTempRepo('agy-git-keep-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-keep-'));
+    store.updateRuntime({ activeRepoRoot: repoA });
+    store.updateRuntime({ activeConversationId: 'conv-x' });
+    expect(store.getRuntime().activeRepoRoot).toBe(repoA);
+  });
+});
+
+/**
+ * Regression: the panel still showed agy-git while the user was in match4.
+ *
+ * The runtime file carried `activeRepoRoot = agy-git` written by the *removed*
+ * repository picker (a selection), while the hook's conversation pairing said
+ * match4. Trusting the bare root made the stale selection win.
+ */
+describe('repository resolution ignores a selection written by the old picker', () => {
+  it('prefers the hook conversation pairing over an unstamped root', async () => {
+    const selected = await createTempRepo('agy-git-selected-');
+    const conversationRepo = await createTempRepo('agy-git-convrepo-');
+    const dataDir = createTempDir('agy-git-resolve-picker-');
+    const store = new PluginStore(dataDir);
+
+    // What the old build left behind: a bare root plus a conversation map, and
+    // the picker's preference pointing at the same wrong repo.
+    store.updateRuntime({ activeRepoRoot: conversationRepo, conversationIdForRepo: 'conv-live' });
+    store.updatePrefs({ lastSelectedRepo: selected });
+    fs.writeFileSync(
+      path.join(dataDir, 'runtime.json'),
+      JSON.stringify({
+        ...store.getRuntime(),
+        activeRepoRoot: selected,
+        activeConversationId: 'conv-live',
+        // No `activeRepoSeenAt` / `activeRepoConvId`: written by the old build.
+        activeRepoSeenAt: undefined,
+        activeRepoConvId: undefined,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(conversationRepo);
+  });
+
+  it('does not fall back to the picker preference when the conversation is unknown', async () => {
+    // No conversation pairing at all: the old preference must still lose to a
+    // legacy root, and both lose to the project map the hook wrote.
+    const preferred = await createTempRepo('agy-git-pref-');
+    const mapped = await createTempRepo('agy-git-projmap-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-pref-'));
+    store.updateRuntime({ activeRepoRoot: mapped, projectId: 'proj-P' });
+    store.updatePrefs({ lastSelectedRepo: preferred });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      projectId: 'proj-P',
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(mapped);
+  });
+
+  it('still uses the bare root when there is no conversation pairing', async () => {
+    // A legacy record (written before the pairing existed) or a first run: the
+    // root is the only evidence available, so it must not be discarded.
+    const only = await createTempRepo('agy-git-onlyroot-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-onlyroot-'));
+    store.updateRuntime({ activeRepoRoot: only });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(only);
+  });
+
+  it('trusts a stamped observation, which the hook is the only writer of', async () => {
+    const selected = await createTempRepo('agy-git-selected2-');
+    const observed = await createTempRepo('agy-git-observed2-');
+    const store = new PluginStore(createTempDir('agy-git-resolve-stamped-'));
+
+    store.updateRuntime({ activeRepoRoot: selected, conversationIdForRepo: 'conv-x' });
+    store.updateRuntime({ activeRepoRoot: observed, activeRepoConvId: 'conv-y' });
+
+    const resolved = await resolveTargetRepo(store, undefined, {
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    // The pairing is explicit, so the hook's own observation wins outright.
+    expect(resolved).toBe(observed);
+  });
+
+  it('never writes the observation slot from a display-layer selection', () => {
+    // `persistSelection` exists for "remember the repo the user picked". If it
+    // also moved the observation slot, that selection would keep claiming to be
+    // where the session is long after the user moved on.
+    const start = SERVER_SOURCE.indexOf('if (opts.persistSelection');
+    const builder = SERVER_SOURCE.slice(start, start + 600);
+    // Strip comments: the block explains which slot it deliberately avoids.
+    const codeOnly = builder.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    expect(codeOnly).not.toMatch(/updateRuntime/);
+    expect(codeOnly).toMatch(/updatePrefs\(\{ lastSelectedRepo: repoRoot \}\)/);
+  });
+});
+
+describe('conversation pairing survives ordinary hook traffic', () => {
+  it('keeps the repository paired with the conversation that observed it', async () => {
+    // A cwd-less event (SessionStart without workspace info) updates the
+    // "active conversation" but must not re-label the repository observation,
+    // or the next panel refresh looks up the new conversation's old repo.
+    const repoA = await createTempRepo('agy-git-pair-a-');
+    const repoB = await createTempRepo('agy-git-pair-b-');
+    const store = new PluginStore(createTempDir('agy-git-pair-data-'));
+
+    store.updateRuntime({ activeRepoRoot: repoA, activeRepoConvId: 'conv-1' });
+    store.updateRuntime({ activeConversationId: 'conv-2' });
+    const runtime = store.getRuntime();
+    expect(runtime.activeRepoRoot).toBe(repoA);
+    expect(runtime.activeRepoConvId).toBe('conv-1');
+
+    store.updateRuntime({ activeRepoRoot: repoB, activeRepoConvId: 'conv-3' });
+    expect(store.getRuntime().activeRepoConvId).toBe('conv-3');
+
+    // The resolver follows the pair, not `activeConversationId`.
+    const resolved = await resolveTargetRepo(store, undefined, {
+      skipRemoteLookup: true,
+      skipDiscovery: true,
+    });
+    expect(resolved).toBe(repoB);
   });
 });

@@ -3,24 +3,49 @@ import {
   App as McpApp,
   applyDocumentTheme,
   applyHostStyleVariables,
+  type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
 import type {
   CommitDraft,
   CommitLogEntry,
+  CommitRuleInfo,
+  CommitRuleSource,
+  CommitSummary,
   GitFileEntry,
   PanelData,
   PanelTab,
-  SessionChangeGroup,
+  ResetMode,
+  UserPrefs,
 } from '../shared/types';
-import { BranchesTab } from './components/BranchesTab';
-import { ChangesTab } from './components/ChangesTab';
-import { CommitBox } from './components/CommitBox';
+import { ChangesPage } from './components/ChangesPage';
+import { DiscardDialog } from './components/DiscardDialog';
 import { DiffDrawer } from './components/DiffDrawer';
 import { Header } from './components/Header';
-import { HistoryTab } from './components/HistoryTab';
-import { SessionsTab } from './components/SessionsTab';
+import { ResetDialog, RevertDialog, TagDialog } from './components/HistoryActions';
+import { Icon } from './components/Icon';
+import { OverviewTab } from './components/OverviewTab';
+import { SettingsPage } from './components/SettingsPage';
+import { StashDialog } from './components/StashDialog';
+import { Workspace } from './components/Workspace';
+import {
+  groupChanges,
+  groupSessions,
+  normalizeViewMode,
+  type ChangeGroupInput,
+  type ChangeViewMode,
+} from './changes-tree';
+import {
+  EMPTY_HISTORY_FILTER,
+  HISTORY_PAGE_MAX,
+  HISTORY_PAGE_SIZE,
+  refKeyOf,
+  type HistoryFilter,
+  type RefRow,
+} from './history';
+import { modeOf, usePanelLayout } from './layout';
+import { useSplit } from './split';
 
 const ToggleAuxPaneResultSchema = z
   .object({
@@ -39,7 +64,13 @@ interface DiffDrawerState {
   stagedMode?: boolean;
   diffText: string;
   loading: boolean;
+  /** Force the overlay viewer even in a two-pane layout. The overview has no
+   *  diff pane of its own, so a commit's file diff is a peek, not a pane. */
+  overlay?: boolean;
 }
+
+/** localStorage key for the flat/tree presentation of the change list. */
+const CHANGE_VIEW_KEY = 'agy-git.changesView';
 
 function toFileUri(absPath: string): string {
   const normalized = absPath.replace(/\\/g, '/');
@@ -61,7 +92,6 @@ export default function App() {
   const draftSaveTimerRef = useRef<number | null>(null);
   const lastDraftTimestampRef = useRef<string | null>(null);
   const dirtyMessageRef = useRef(false);
-  const pinnedRepoRef = useRef<string | null>(null);
   const lastRepoRootRef = useRef<string | null>(null);
   const lastAutoRefreshAtRef = useRef<number>(0);
   const autoCommittingRef = useRef(false);
@@ -69,11 +99,10 @@ export default function App() {
 
   const [connected, setConnected] = useState(false);
   const [canSendMessage, setCanSendMessage] = useState(false);
-  const [pinnedRepo, setPinnedRepo] = useState(false);
   const [panelData, setPanelData] = useState<PanelData | null>(null);
   // Land on the changes tab: the panel's first job is showing what the last
   // turn touched, and the session grouping is one click away.
-  const [activeTab, setActiveTab] = useState<PanelTab>('changes');
+  const [activeTab, setActiveTab] = useState<PanelTab | 'settings'>('changes');
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [focusedSessionId, setFocusedSessionId] = useState<string | undefined>(undefined);
   const [commitMessage, setCommitMessage] = useState('');
@@ -82,6 +111,62 @@ export default function App() {
   const [autoCommitting, setAutoCommitting] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [diffDrawer, setDiffDrawer] = useState<DiffDrawerState | null>(null);
+
+  // Changes page presentation. The view mode is a display preference, not
+  // repository state, so it lives in localStorage rather than in the plugin
+  // store (which the model also reads): collapsing/expanding groups is even
+  // more transient and is reset by switching repositories.
+  const [changeView, setChangeView] = useState<ChangeViewMode>(() => {
+    try {
+      return normalizeViewMode(window.localStorage.getItem(CHANGE_VIEW_KEY));
+    } catch {
+      return 'tree';
+    }
+  });
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
+  const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
+  const [refreshingList, setRefreshingList] = useState(false);
+  /** Paths awaiting confirmation before a bulk worktree discard. */
+  const [discardPrompt, setDiscardPrompt] = useState<string[] | null>(null);
+
+  // Overview tab: the followed ref, the selected commit, and that commit's
+  // file list. Kept here (not in the component) because the diff pane and the
+  // drawer are rendered by this shell, outside the tab body.
+  // `selectedRef` is the selected COMMIT hash; `followedRef` is the branch or
+  // tag whose history the list is showing (null = HEAD).
+  const [selectedRef, setSelectedRef] = useState<string | null>(null);
+  const [followedRef, setFollowedRef] = useState<RefRow | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>(EMPTY_HISTORY_FILTER);
+  const [overviewEntries, setOverviewEntries] = useState<CommitLogEntry[]>([]);
+  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [commitSummary, setCommitSummary] = useState<CommitSummary | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [stashOpen, setStashOpen] = useState(false);
+  // Which history action's confirmation is open. One field, because opening a
+  // dialog closes the previous one by construction.
+  const [actionDialog, setActionDialog] = useState<'revert' | 'reset' | 'tag' | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [resetPreview, setResetPreview] = useState<{ files: string[]; untracked: string[] } | null>(
+    null,
+  );
+  const [resetPreviewLoading, setResetPreviewLoading] = useState(false);
+  // Generation tokens: a slow response for a ref or commit the user already
+  // moved away from must not overwrite the newer one.
+  const historySeqRef = useRef(0);
+  const summarySeqRef = useRef(0);
+  const commitDiffSeqRef = useRef(0);
+
+  // Layout is measured from the panel's own container, never from the viewport:
+  // the auxiliary pane and the global view are two different geometries inside
+  // the same host window, and the pane can be dragged narrower at any time.
+  const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
+  const layout = usePanelLayout(rootEl);
+  const mode = modeOf(layout);
+  const split = useSplit();
 
   const updateAutoCommitting = useCallback((next: boolean) => {
     autoCommittingRef.current = next;
@@ -166,7 +251,7 @@ export default function App() {
 
     app.ontoolinput = ({ arguments: args }) => {
       const tab = args?.tab;
-      if (tab === 'sessions' || tab === 'changes' || tab === 'branches' || tab === 'history') {
+      if (tab === 'overview' || tab === 'changes') {
         setActiveTab(tab);
       }
     };
@@ -193,10 +278,12 @@ export default function App() {
       updateAutoCommitting(false);
     };
 
-    app.onhostcontextchanged = (ctx) => {
+    const applyHostContext = (ctx: McpUiHostContext) => {
       if (ctx.theme) applyDocumentTheme(ctx.theme);
       if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+      if (ctx.displayMode) setFullscreen(ctx.displayMode === 'fullscreen');
     };
+    app.onhostcontextchanged = applyHostContext;
 
     let cancelled = false;
 
@@ -206,8 +293,7 @@ export default function App() {
         if (cancelled) return;
 
         const ctx = app.getHostContext();
-        if (ctx?.theme) applyDocumentTheme(ctx.theme);
-        if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+        if (ctx) applyHostContext(ctx);
 
         const caps = app.getHostCapabilities();
         setCanSendMessage(Boolean(caps?.message));
@@ -251,18 +337,19 @@ export default function App() {
 
   const currentRepoRoot = panelData?.repo?.repoRoot;
 
+  /**
+   * Refresh from the server.
+   *
+   * No `repoPath` is ever sent: the panel follows the session's workspace, and
+   * letting the UI name a repository is what allowed a stale selection to
+   * become the panel's subject. The server resolves the target from the hook's
+   * live observation (see `resolveTargetRepo`).
+   */
   const refreshState = useCallback(
-    async (
-      overrideRepoPath?: string,
-      opts: { silent?: boolean; forceDraftSync?: boolean; persistRepo?: boolean } = {},
-    ) => {
+    async (opts: { silent?: boolean; forceDraftSync?: boolean } = {}) => {
       if (!opts.silent) setBusy(true);
       try {
-        const targetRepo = overrideRepoPath ?? pinnedRepoRef.current ?? undefined;
-        const result = await callTool('app_refresh_state', {
-          ...(targetRepo ? { repoPath: targetRepo } : {}),
-          ...(opts.persistRepo ? { persistRepo: true } : {}),
-        });
+        const result = await callTool('app_refresh_state', {});
         const sc = result.structuredContent as unknown as PanelData | undefined;
         if (sc) applyPanelPayload(sc, { forceDraftSync: opts.forceDraftSync });
       } catch (err) {
@@ -280,12 +367,12 @@ export default function App() {
   useEffect(() => {
     if (!connected) return;
     const maybeAutoRefresh = () => {
-      if (pinnedRepoRef.current || busy || aiGenerating) return;
+      if (busy || aiGenerating) return;
       if (document.visibilityState === 'hidden') return;
       const now = Date.now();
       if (now - lastAutoRefreshAtRef.current < 1500) return;
       lastAutoRefreshAtRef.current = now;
-      void refreshState(undefined, { silent: true });
+      void refreshState({ silent: true });
     };
 
     window.addEventListener('focus', maybeAutoRefresh);
@@ -346,31 +433,6 @@ export default function App() {
     draftSaveTimerRef.current = window.setTimeout(persist, 400);
   };
 
-  const handleSelectRepo = (repoPath: string) => {
-    aiJobIdRef.current += 1;
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-    setAiGenerating(false);
-    updateAutoCommitting(false);
-    dirtyMessageRef.current = false;
-    setCommitMessage('');
-    setSelectedFiles(new Set());
-    if (repoPath === '__auto__') {
-      pinnedRepoRef.current = null;
-      setPinnedRepo(false);
-      void (async () => {
-        await callTool('app_update_prefs', { lastSelectedRepo: null }).catch(() => undefined);
-        await refreshState(undefined, { forceDraftSync: true });
-      })();
-      return;
-    }
-    pinnedRepoRef.current = repoPath;
-    setPinnedRepo(true);
-    void refreshState(repoPath, { forceDraftSync: true, persistRepo: true });
-  };
-
   const handleSync = (action: 'fetch' | 'pull' | 'push', setUpstream = false) => {
     if (!currentRepoRoot) return;
     void runPanelMutation(async () => {
@@ -415,6 +477,95 @@ export default function App() {
         nextPanel: sc?.panelData,
       };
     });
+  };
+
+  /** Merge a preference patch into the panel payload without a round trip:
+   *  the server has already been told, so the local copy just catches up. */
+  const nextPanelWithPrefs = (patch: Partial<PanelData['prefs']>) =>
+    panelData ? { nextPanel: { ...panelData, prefs: { ...panelData.prefs, ...patch } } } : {};
+
+  const handleCheckoutBranch = (name: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_branch', { repoPath: currentRepoRoot, action: 'checkout', name });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return { successMsg: `已切换到分支 ${name}`, nextPanel: sc?.panelData };
+    });
+  };
+
+  const handleCreateBranch = (name: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_branch', { repoPath: currentRepoRoot, action: 'create', name });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return { successMsg: `已创建并切换到分支 ${name}`, nextPanel: sc?.panelData };
+    });
+  };
+
+  const handlePushStash = (message: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_stash', {
+        repoPath: currentRepoRoot,
+        action: 'push',
+        message: message || undefined,
+        includeUntracked: true,
+      });
+      const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+      return { successMsg: sc?.message || '已创建暂存记录', nextPanel: sc?.panelData };
+    });
+  };
+
+  const handlePopStash = (ref: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_stash', { repoPath: currentRepoRoot, action: 'pop', ref });
+      const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+      return { successMsg: sc?.message || `已弹出 ${ref}`, nextPanel: sc?.panelData };
+    });
+  };
+
+  const handleDropStash = (ref: string) => {
+    if (!currentRepoRoot) return;
+    void runPanelMutation(async () => {
+      const res = await callTool('git_stash', { repoPath: currentRepoRoot, action: 'drop', ref });
+      const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
+      return { successMsg: sc?.message || `已删除 ${ref}`, nextPanel: sc?.panelData };
+    });
+  };
+
+  const handleToggleTrailer = (checked: boolean) => {
+    void runPanelMutation(async () => {
+      await callTool('app_update_prefs', { includeSessionTrailer: checked });
+      return nextPanelWithPrefs({ includeSessionTrailer: checked });
+    });
+  };
+
+  const handleSaveCommitRules = async (commitRuleSource: CommitRuleSource, customCommitRules?: string) => {
+    setBusy(true);
+    try {
+      const result = await callTool('app_update_prefs', {
+        ...(currentRepoRoot ? { repoPath: currentRepoRoot } : {}),
+        commitRuleSource,
+        ...(customCommitRules === undefined ? {} : { customCommitRules }),
+      });
+      const saved = result.structuredContent as { prefs?: UserPrefs; commitRules?: CommitRuleInfo | null } | undefined;
+      if (!saved?.prefs) throw new Error('宿主未返回保存后的设置');
+      const { prefs, commitRules } = saved;
+      setPanelData((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          prefs,
+          commitRules: prev.repo?.repoRoot === currentRepoRoot && commitRules !== undefined
+            ? commitRules
+            : prev.commitRules,
+        };
+      });
+      showToast('success', '已保存提交规则设置');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDiscardFile = (filePath: string) => {
@@ -469,7 +620,7 @@ export default function App() {
         lastDraftTimestampRef.current = sc.draft.updatedAt;
         setCommitMessage(sc.draft.message);
         dirtyMessageRef.current = false;
-        showToast('success', '已按 AGENTS.md 规则生成快速草稿');
+        showToast('success', '已按提交规则生成快速草稿');
       }
     } catch (err) {
       showToast('error', err instanceof Error ? err.message : String(err));
@@ -567,9 +718,9 @@ export default function App() {
             {
               type: 'text',
               text:
-                `请为仓库 ${currentRepoRoot} 生成符合项目规范的 commit message 草稿（${scopeHint}）。\n` +
+                `请为仓库 ${currentRepoRoot} 生成符合当前提交规则的 commit message 草稿（${scopeHint}）。\n` +
                 `请优先使用最快的模型 \`flash_lite\` 完成此轻量任务：先通过 \`define_subagent\`（Name: "agy-git-commit-drafter"，EnableMCPTools: true，EnableWriteTools: false）创建子代理并调用 \`invoke_subagent\`（Model: "flash_lite"）执行（若当前环境不支持 subagent 则直接轻量执行）。\n` +
-                `执行步骤：调用 agy-git 的 \`git_commit_context\` 读取规范与完整 diff，严格按规范生成后调用 \`set_commit_draft\` 填入草稿区（不要直接执行 \`git_commit\`）。`,
+                `执行步骤：调用 agy-git 的 \`git_commit_context\` 获取设置中选定的提交规则与完整 diff。按返回的规则生成后调用 \`set_commit_draft\` 填入草稿区（不要直接执行 \`git_commit\`）。`,
             },
           ],
         });
@@ -583,7 +734,7 @@ export default function App() {
         showToast(
           'info',
           autoCommit
-            ? 'Commit 为空，已发往当前会话（flash_lite）生成草稿，完成后自动提交...'
+            ? '提交信息为空，已发往当前会话生成草稿，完成后自动提交…'
             : '已发送到当前会话（使用最快模型 flash_lite），完成后自动回填...',
         );
 
@@ -642,7 +793,7 @@ export default function App() {
                 window.clearInterval(pollTimerRef.current);
                 pollTimerRef.current = null;
               }
-              showToast('error', '生成等待超时，请点击 ↻ 刷新或先使用 ⚡ 快速草稿');
+              showToast('error', '生成等待超时，请点击「刷新」重试，或先使用「快速草稿」');
             }
           })();
         }, 1500);
@@ -701,14 +852,62 @@ export default function App() {
     }
   };
 
+  // A real conversation owns at least one file; the synthetic "unassigned"
+  // group means nothing is attributed, and the status view says more.
+  const hasSessionAttribution = (panelData?.sessions ?? []).some((s) => !s.isUnassigned);
+
   const stagedFiles = useMemo(
     () => (panelData?.repo?.files ?? []).filter((f) => f.staged),
     [panelData?.repo?.files],
   );
   const selectedList = useMemo(() => Array.from(selectedFiles), [selectedFiles]);
 
+  // The groups the list renders: conversation attribution when it exists,
+  // status buckets otherwise. Both produce the same `ChangeGroupInput` shape,
+  // so the list component never learns which one it is showing.
+  const changeGroups: ChangeGroupInput[] = useMemo(
+    () =>
+      hasSessionAttribution
+        ? groupSessions(panelData?.sessions ?? [])
+        : groupChanges(panelData?.repo?.files ?? []),
+    [hasSessionAttribution, panelData?.sessions, panelData?.repo?.files],
+  );
+
+  const allDiscardTargets = useMemo(
+    () =>
+      (panelData?.repo?.files ?? [])
+        .filter((f) => f.unstaged || f.untracked)
+        .map((f) => f.path),
+    [panelData?.repo?.files],
+  );
+
+  const filesByPath = useMemo(
+    () => new Map((panelData?.repo?.files ?? []).map((f) => [f.path, f])),
+    [panelData?.repo?.files],
+  );
+  const pickedFiles = useMemo(
+    () => selectedList.map((path) => filesByPath.get(path)).filter((f): f is GitFileEntry => Boolean(f)),
+    [selectedList, filesByPath],
+  );
+  // Batch targets split by what the operation can do to them: staging only makes
+  // sense for a worktree change, unstaging only for a staged one, discarding
+  // only for a file that still has an unstaged side. A single "do what fits"
+  // button would silently no-op on half a selection.
+  const stageTargets = useMemo(
+    () => pickedFiles.filter((f) => !f.staged || f.unstaged).map((f) => f.path),
+    [pickedFiles],
+  );
+  const unstageTargets = useMemo(
+    () => pickedFiles.filter((f) => f.staged).map((f) => f.path),
+    [pickedFiles],
+  );
+  const discardTargets = useMemo(
+    () => pickedFiles.filter((f) => f.unstaged || f.untracked).map((f) => f.path),
+    [pickedFiles],
+  );
+
   const useSelectedForCommit =
-    activeTab === 'sessions' || (selectedList.length > 0 && stagedFiles.length === 0);
+    selectedList.length > 0 && stagedFiles.length === 0;
 
   const canCommit = (useSelectedForCommit && selectedList.length > 0) || stagedFiles.length > 0;
 
@@ -732,7 +931,7 @@ export default function App() {
     // the AI path here would add a *new* commit instead — the opposite of what
     // the button says.
     if (!trimmed && amend) {
-      showToast('info', 'Amend 会替换上一次提交的信息，请在提交框里填写新的提交信息。');
+      showToast('info', '修正会替换上一次提交的信息，请在提交框里填写新的提交信息。');
       return;
     }
     if (!trimmed) {
@@ -788,32 +987,289 @@ export default function App() {
     }
   };
 
-  const handleInspectCommit = async (entry: CommitLogEntry) => {
-    if (!currentRepoRoot) return;
-    setDiffDrawer({
-      title: `${entry.shortHash} ${entry.subject}`,
-      diffText: '',
-      loading: true,
-    });
-    try {
-      const res = await callTool('app_commit_detail', {
+  // In the two-pane layouts the diff pane is always on screen, so a selection
+  // with no diff beside it reads as a bug. When the panel auto-selects a file
+  // (first load, repo switch) and nothing is open yet, open its diff too.
+  // Narrow keeps the drawer closed until the user asks for it.
+  const autoDiffForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (mode === 'narrow' || !currentRepoRoot) return;
+    // The overview has no diff pane, and its file selections open the overlay
+    // viewer instead; auto-opening here would fire for files the user never
+    // touched in this tab.
+    if (activeTab !== 'changes') return;
+    if (diffDrawer?.filePath) return;
+    const first = (panelData?.repo?.files ?? []).find((f) => selectedFiles.has(f.path));
+    if (!first) return;
+    // Guard against a loop: each path opens at most once per repo.
+    const key = `${currentRepoRoot}:${first.path}`;
+    if (autoDiffForRef.current === key) return;
+    autoDiffForRef.current = key;
+    // Deliberately not in the dependency list: `handleViewFileDiff` is
+    // recreated every render, and depending on it would re-fire this effect on
+    // every state change. The call reads the current repo root and file at
+    // invocation time, and the guard above keeps it to one open per path.
+    void handleViewFileDiff(first);
+  }, [mode, activeTab, currentRepoRoot, diffDrawer?.filePath, panelData?.repo?.files, selectedFiles]);
+
+  /**
+   * Load (or extend) the commit page for a ref.
+   *
+   * `ref` is the full ref name to follow — a branch, a tag, or `HEAD` — and
+   * `limit` grows when the user asks for more. A generation token discards a
+   * response that arrives after the user already picked another ref, which is
+   * the same stale-response bug the file diff had.
+   */
+  const loadHistory = useCallback(
+    async (ref: string | null, limit: number) => {
+      if (!currentRepoRoot) return;
+      const seq = ++historySeqRef.current;
+      setHistoryLoading(true);
+      try {
+        const res = await callTool('app_commit_log', {
+          repoPath: currentRepoRoot,
+          ...(ref ? { ref } : {}),
+          limit,
+        });
+        if (historySeqRef.current !== seq) return;
+        const sc = res.structuredContent as { logs?: CommitLogEntry[] } | undefined;
+        setOverviewEntries(sc?.logs ?? []);
+      } catch (err) {
+        if (historySeqRef.current !== seq) return;
+        setOverviewEntries([]);
+        showToast('error', err instanceof Error ? err.message : String(err));
+      } finally {
+        if (historySeqRef.current === seq) setHistoryLoading(false);
+      }
+    },
+    [callTool, currentRepoRoot, showToast],
+  );
+
+  /** Load the file list + line counts for one commit. */
+  const loadCommitSummary = useCallback(
+    async (hash: string) => {
+      if (!currentRepoRoot) return;
+      const seq = ++summarySeqRef.current;
+      setSummaryLoading(true);
+      setSummaryError(null);
+      try {
+        const res = await callTool('app_commit_summary', {
+          repoPath: currentRepoRoot,
+          hash,
+        });
+        if (summarySeqRef.current !== seq) return;
+        setCommitSummary(res.structuredContent as unknown as CommitSummary);
+      } catch (err) {
+        if (summarySeqRef.current !== seq) return;
+        setCommitSummary(null);
+        setSummaryError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (summarySeqRef.current === seq) setSummaryLoading(false);
+      }
+    },
+    [callTool, currentRepoRoot],
+  );
+
+  const handleSelectCommit = useCallback(
+    (entry: CommitLogEntry) => {
+      setSelectedRef(entry.hash);
+      setCommitSummary(null);
+      void loadCommitSummary(entry.hash);
+      // Clear a previously opened commit file so the diff pane does not keep
+      // showing a file from another commit under the new commit's title.
+      setDiffDrawer((prev) => (prev?.filePath ? null : prev));
+    },
+    [loadCommitSummary],
+  );
+
+  const handleFollowRef = useCallback(
+    (row: RefRow | null) => {
+      setFollowedRef(row);
+      setHistoryLimit(HISTORY_PAGE_SIZE);
+      void loadHistory(row?.name ?? null, HISTORY_PAGE_SIZE);
+    },
+    [loadHistory],
+  );
+
+  const handleOpenCommitFile = useCallback(
+    async (path: string, origPath?: string) => {
+      if (!currentRepoRoot || !selectedRef) return;
+      const hash = selectedRef;
+      // Its own token: opening a file must not cancel the summary request for
+      // the commit it belongs to (the two arrive independently).
+      const seq = ++commitDiffSeqRef.current;
+      setDiffDrawer({
+        title: path,
+        filePath: path,
+        diffText: '',
+        loading: true,
+        overlay: true,
+      });
+      try {
+        const res = await callTool('app_commit_file_diff', {
+          repoPath: currentRepoRoot,
+          hash,
+          filePath: path,
+          ...(origPath && origPath !== path ? { origPath } : {}),
+        });
+        if (commitDiffSeqRef.current !== seq) return;
+        const sc = res.structuredContent as { diff?: string } | undefined;
+        setDiffDrawer({
+          title: path,
+          filePath: path,
+          diffText: sc?.diff ?? extractTextFromResult(res),
+          loading: false,
+          overlay: true,
+        });
+      } catch (err) {
+        if (commitDiffSeqRef.current !== seq) return;
+        setDiffDrawer({
+          title: path,
+          filePath: path,
+          diffText: `加载 Diff 失败：${err instanceof Error ? err.message : String(err)}`,
+          loading: false,
+          overlay: true,
+        });
+      }
+    },
+    [callTool, currentRepoRoot, selectedRef],
+  );
+
+  /** The commit the action dialogs operate on: the selected one. */
+  const actionCommit = useMemo(
+    () => overviewEntries.find((entry) => entry.hash === selectedRef) ?? null,
+    [overviewEntries, selectedRef],
+  );
+
+  const openActionDialog = useCallback(
+    async (which: 'revert' | 'reset' | 'tag') => {
+      if (!currentRepoRoot || !actionCommit) return;
+      setActionError(null);
+      setActionDialog(which);
+      if (which !== 'reset') return;
+      // Load the loss list before the user can confirm a hard reset.
+      setResetPreview(null);
+      setResetPreviewLoading(true);
+      try {
+        const res = await callTool('app_preview_reset', {
+          repoPath: currentRepoRoot,
+          hash: actionCommit.hash,
+        });
+        const sc = res.structuredContent as { files?: string[]; untracked?: string[] } | undefined;
+        setResetPreview({ files: sc?.files ?? [], untracked: sc?.untracked ?? [] });
+      } catch (err) {
+        // A preview failure must not block the dialog: soft/mixed stay safe, and
+        // a hard reset keeps its confirm button disabled until a list exists.
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setResetPreviewLoading(false);
+      }
+    },
+    [actionCommit, callTool, currentRepoRoot],
+  );
+
+  const closeActionDialog = useCallback(() => {
+    setActionDialog(null);
+    setActionError(null);
+    setResetPreview(null);
+  }, []);
+
+  /** Shared post-write step: refresh the panel so HEAD, branch and history all
+   *  reflect the new state, then reload the history page. */
+  const finishHistoryAction = useCallback(
+    async (successMessage: string, nextPanel?: PanelData) => {
+      if (nextPanel) applyPanelPayload(nextPanel);
+      showToast('success', successMessage);
+      closeActionDialog();
+      await refreshState({ silent: true });
+      await loadHistory(followedRef?.name ?? null, historyLimit);
+    },
+    [applyPanelPayload, closeActionDialog, followedRef, historyLimit, loadHistory, refreshState, showToast],
+  );
+
+  const runHistoryAction = useCallback(
+    async (fn: () => Promise<{ message: string; nextPanel?: PanelData }>) => {
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const { message, nextPanel } = await fn();
+        await finishHistoryAction(message, nextPanel);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [finishHistoryAction],
+  );
+
+  const handleRevertCommit = useCallback(() => {
+    const entry = actionCommit;
+    if (!currentRepoRoot || !entry) return;
+    void runHistoryAction(async () => {
+      const res = await callTool('app_revert_commit', {
         repoPath: currentRepoRoot,
         hash: entry.hash,
+        confirm: true,
       });
-      const sc = res.structuredContent as { detail?: string } | undefined;
-      setDiffDrawer({
-        title: `${entry.shortHash} ${entry.subject}`,
-        diffText: sc?.detail ?? extractTextFromResult(res),
-        loading: false,
+      const sc = res.structuredContent as
+        | { shortHash?: string; subject?: string; panelData?: PanelData }
+        | undefined;
+      return {
+        message: `已还原 ${entry.shortHash} → 新提交 [${sc?.shortHash ?? ''}] ${sc?.subject ?? ''}`.trim(),
+        nextPanel: sc?.panelData,
+      };
+    });
+  }, [actionCommit, callTool, currentRepoRoot, runHistoryAction]);
+
+  const handleResetCommit = useCallback(
+    (mode: ResetMode) => {
+      const entry = actionCommit;
+      if (!currentRepoRoot || !entry) return;
+      void runHistoryAction(async () => {
+        const res = await callTool('app_reset_commit', {
+          repoPath: currentRepoRoot,
+          hash: entry.hash,
+          mode,
+          confirm: true,
+          ...(mode === 'hard' ? { confirmHard: true } : {}),
+        });
+        const sc = res.structuredContent as
+          | { shortHash?: string; lostFiles?: string[]; panelData?: PanelData }
+          | undefined;
+        const lost = sc?.lostFiles?.length ?? 0;
+        return {
+          message: `已${mode} 重置到 ${sc?.shortHash ?? entry.shortHash}${lost > 0 ? `，丢弃了 ${lost} 个文件的未提交改动` : ''}`,
+          nextPanel: sc?.panelData,
+        };
       });
-    } catch (err) {
-      setDiffDrawer({
-        title: `${entry.shortHash} ${entry.subject}`,
-        diffText: `加载提交详情失败：${err instanceof Error ? err.message : String(err)}`,
-        loading: false,
+    },
+    [actionCommit, callTool, currentRepoRoot, runHistoryAction],
+  );
+
+  const handleCreateTag = useCallback(
+    (name: string, message: string) => {
+      const entry = actionCommit;
+      if (!currentRepoRoot || !entry) return;
+      void runHistoryAction(async () => {
+        const res = await callTool('app_create_tag', {
+          repoPath: currentRepoRoot,
+          hash: entry.hash,
+          name,
+          confirm: true,
+          ...(message ? { message } : {}),
+        });
+        const sc = res.structuredContent as
+          | { name?: string; shortHash?: string; panelData?: PanelData }
+          | undefined;
+        return {
+          message: `已创建标签 ${sc?.name ?? name} → ${sc?.shortHash ?? entry.shortHash}`,
+          nextPanel: sc?.panelData,
+        };
       });
-    }
-  };
+    },
+    [actionCommit, callTool, currentRepoRoot, runHistoryAction],
+  );
 
   const handleOpenFileInEditor = async (relPath: string) => {
     const app = appRef.current;
@@ -844,249 +1300,444 @@ export default function App() {
     });
   };
 
-  const handleSelectOnlySession = (group: SessionChangeGroup) => {
-    setFocusedSessionId(group.isUnassigned ? undefined : group.conversationId);
-    setSelectedFiles(new Set(group.files.map((f) => f.path)));
-    setActiveTab('sessions');
-  };
+  /** Add or remove every path in a group/directory in one state update. */
+  const applySelection = useCallback((paths: string[], select: boolean) => {
+    setSelectedFiles((prev) => {
+      const next = new Set(prev);
+      for (const path of paths) {
+        if (select) next.add(path);
+        else next.delete(path);
+      }
+      return next;
+    });
+  }, []);
 
-  const handleDraftForSession = (group: SessionChangeGroup) => {
-    const paths = group.files.map((f) => f.path);
-    const sid = group.isUnassigned ? undefined : group.conversationId;
-    setFocusedSessionId(sid);
-    setSelectedFiles(new Set(paths));
-    void handleFastDraft(sid, paths);
-  };
+  const handleToggleGroup = useCallback(
+    (files: GitFileEntry[], select: boolean) => applySelection(files.map((f) => f.path), select),
+    [applySelection],
+  );
+  const handleToggleDir = handleToggleGroup;
+
+  const handleToggleGroupCollapse = useCallback((key: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handleToggleDirCollapse = useCallback((key: string) => {
+    setCollapsedDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
+
+  const handlePickView = useCallback((next: ChangeViewMode) => {
+    setChangeView(next);
+    try {
+      window.localStorage.setItem(CHANGE_VIEW_KEY, next);
+    } catch {
+      // A host with storage disabled still gets the in-memory switch.
+    }
+  }, []);
+
+  const handleRefreshList = useCallback(async () => {
+    setRefreshingList(true);
+    try {
+      await refreshState({ silent: true, forceDraftSync: false });
+    } finally {
+      setRefreshingList(false);
+    }
+  }, [refreshState]);
+
+  /**
+   * Bulk worktree discard.
+   *
+   * Opened through the panel's own confirmation dialog rather than a native
+   * modal: a sandboxed host iframe may refuse to open one, in which case the
+   * call silently returns false and the button looks dead.
+   */
+  const handleDiscardMany = useCallback((paths: string[]) => {
+    if (paths.length === 0) return;
+    setDiscardPrompt(paths);
+  }, []);
+
+  const confirmDiscardMany = useCallback(async () => {
+    const paths = discardPrompt ?? [];
+    if (!currentRepoRoot || paths.length === 0) return;
+    await runPanelMutation(async () => {
+      const res = await callTool('app_discard_files', {
+        repoPath: currentRepoRoot,
+        files: paths,
+        side: 'worktree',
+      });
+      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+      return {
+        successMsg: `已放弃 ${paths.length} 个文件的工作区改动（暂存区快照保留）`,
+        nextPanel: sc?.panelData,
+      };
+    });
+    setDiscardPrompt(null);
+  }, [callTool, currentRepoRoot, discardPrompt, runPanelMutation]);
+
+  /** Session-group actions address the group by the key the list hands back. */
+  const sessionByKey = useCallback(
+    (key: string) =>
+      (panelData?.sessions ?? []).find((session) => `session:${session.conversationId}` === key) ??
+      null,
+    [panelData?.sessions],
+  );
+
+  const handleSelectOnlySessionGroup = useCallback(
+    (key: string) => {
+      const group = sessionByKey(key);
+      if (!group) return;
+      setFocusedSessionId(group.isUnassigned ? undefined : group.conversationId);
+      setSelectedFiles(new Set(group.files.map((f) => f.path)));
+      setActiveTab('changes');
+    },
+    [sessionByKey],
+  );
+
+  const handleDraftForSessionGroup = useCallback(
+    (key: string) => {
+      const group = sessionByKey(key);
+      if (!group) return;
+      const paths = group.files.map((f) => f.path);
+      const sid = group.isUnassigned ? undefined : group.conversationId;
+      setFocusedSessionId(sid);
+      setSelectedFiles(new Set(paths));
+      void handleFastDraft(sid, paths);
+    },
+    [handleFastDraft, sessionByKey],
+  );
+
+  const handleStageSessionGroup = useCallback(
+    (key: string) => {
+      const group = sessionByKey(key);
+      if (!group) return;
+      handleStageFiles(group.files.map((f) => f.path));
+    },
+    [handleStageFiles, sessionByKey],
+  );
+
+  // The overview's own cache is per repository: switching repos invalidates
+  // every hash, ref and file path in it. One effect owns the reset so a load
+  // started for the old repo cannot land in the new one's state.
+  const overviewRepoRef = useRef<string | null>(null);
+  const historyLoadedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (overviewRepoRef.current === currentRepoRoot) return;
+    overviewRepoRef.current = currentRepoRoot ?? null;
+    historyLoadedForRef.current = null;
+    setSelectedRef(null);
+    setFollowedRef(null);
+    setHistoryFilter(EMPTY_HISTORY_FILTER);
+    setOverviewEntries([]);
+    setCommitSummary(null);
+    setSummaryError(null);
+    setDiffDrawer((prev) => (prev?.filePath ? null : prev));
+  }, [currentRepoRoot]);
+
+  // Load the history the first time the tab is shown for this repo. The page
+  // limit is an argument to the user's "load more" call, not a dependency.
+  useEffect(() => {
+    if (activeTab !== 'overview' || !currentRepoRoot) return;
+    if (historyLoadedForRef.current === currentRepoRoot) return;
+    historyLoadedForRef.current = currentRepoRoot;
+    setHistoryLimit(HISTORY_PAGE_SIZE);
+    void loadHistory(followedRef?.name ?? null, HISTORY_PAGE_SIZE);
+  }, [activeTab, currentRepoRoot, followedRef, loadHistory]);
+
+  // Select the newest commit once a page arrives with nothing selected, so the
+  // right pane is never empty while a history is on screen.
+  useEffect(() => {
+    if (activeTab !== 'overview') return;
+    if (overviewEntries.length === 0) return;
+    if (selectedRef && overviewEntries.some((entry) => entry.hash === selectedRef)) return;
+    const first = overviewEntries[0]!;
+    setSelectedRef(first.hash);
+    void loadCommitSummary(first.hash);
+  }, [activeTab, overviewEntries, selectedRef, loadCommitSummary]);
 
   const totalFiles = panelData?.repo?.files.length ?? 0;
 
+  // The tab body is shared by the narrow single column and the two-pane
+  // layout, so it lives above the branch that used to inline it twice.
+  // Narrowing here (rather than at each use) keeps the two call sites from
+  // drifting apart by declaring different locals.
+  const repo = panelData?.repo;
+  const emptyDiffHint =
+    activeTab === 'changes' ? '点击左侧文件查看差异' : '点击左侧提交查看详情';
+
+  // Repository-state notices live inside `ChangesPage` (they describe the work
+  // tree, not the history); the overview has nothing to do with them.
+  const lastCommitAt = panelData?.logs?.[0]?.date;
+
+  const tabBody = repo && (
+    <ChangesPage
+      mode={mode}
+      repo={repo}
+      stats={panelData.stats}
+      lastCommitAt={lastCommitAt}
+      groups={changeGroups}
+      view={changeView}
+      selectedFiles={selectedFiles}
+      busy={busy}
+      stageTargets={stageTargets}
+      unstageTargets={unstageTargets}
+      discardTargets={discardTargets}
+      allDiscardTargets={allDiscardTargets}
+      hasStaged={stagedFiles.length > 0}
+      refreshing={refreshingList}
+      collapsedGroups={collapsedGroups}
+      collapsedDirs={collapsedDirs}
+      emptyHint={
+        hasSessionAttribution ? '当前没有改动归属到会话，工作区是干净的。' : undefined
+      }
+      commitMessage={commitMessage}
+      selectedCount={selectedList.length}
+      stagedCount={stagedFiles.length}
+      commitModeLabel={commitModeLabel}
+      commitRules={panelData.commitRules}
+      includeTrailer={panelData.prefs.includeSessionTrailer}
+      onToggleTrailer={handleToggleTrailer}
+      aiGenerating={aiGenerating}
+      autoCommitting={autoCommitting}
+      canCommit={canCommit}
+      canAmend={!panelData.repo?.isInitialCommit}
+      onToggleFile={handleToggleFile}
+      onToggleDir={handleToggleDir}
+      onToggleGroup={handleToggleGroup}
+      onViewDiff={(f) => void handleViewFileDiff(f)}
+      onOpenFile={(p) => void handleOpenFileInEditor(p)}
+      onStageFile={(p) => handleStageFiles([p])}
+      onUnstageFile={(p) => handleUnstageFiles([p])}
+      onDiscardFile={handleDiscardFile}
+      onStagePicked={() => handleStageFiles(stageTargets)}
+      onStageAll={() => handleStageFiles([], true)}
+      onUnstageAll={() => handleUnstageFiles([], true)}
+      onDiscardPicked={() => void handleDiscardMany(discardTargets)}
+      onDiscardAll={() => void handleDiscardMany(allDiscardTargets)}
+      onPickView={handlePickView}
+      onRefresh={() => void handleRefreshList()}
+      onToggleGroupCollapse={handleToggleGroupCollapse}
+      onToggleDirCollapse={handleToggleDirCollapse}
+      onSelectOnlySession={handleSelectOnlySessionGroup}
+      onDraftForSession={handleDraftForSessionGroup}
+      onStageGroup={handleStageSessionGroup}
+      onChangeMessage={handleChangeMessage}
+      onFastDraft={() => void handleFastDraft()}
+      onAiGenerate={() => void handleAiGenerate()}
+      onClearMessage={() => handleChangeMessage('')}
+      onCommit={() => executeCommit(false)}
+      onAmendCommit={() => executeCommit(false, true)}
+    />
+  );
+
+  // The overview brings its own three columns (refs / history / commit), so it
+  // does not use the changes tab's list+diff Workspace. Rendering it inside
+  // that shell would give it a fourth column and a second scroll container.
+  const overviewNode =
+    repo && activeTab === 'overview' ? (
+      <OverviewTab
+        mode={mode}
+        branches={panelData.branches}
+        tags={panelData.tags ?? []}
+        stashes={panelData.stashes}
+        entries={overviewEntries}
+        filter={historyFilter}
+        onFilterChange={setHistoryFilter}
+        selectedHash={selectedRef}
+        onSelectCommit={handleSelectCommit}
+        summary={commitSummary}
+        summaryLoading={summaryLoading}
+        summaryError={summaryError}
+        activeFilePath={diffDrawer?.filePath ?? null}
+        onOpenCommitFile={(path, origPath) => void handleOpenCommitFile(path, origPath)}
+        selectedRef={followedRef ? refKeyOf(followedRef) : null}
+        onFollowRef={handleFollowRef}
+        busy={busy}
+        hasMore={overviewEntries.length >= historyLimit && historyLimit < HISTORY_PAGE_MAX}
+        onLoadMore={() => {
+          const next = Math.min(HISTORY_PAGE_MAX, historyLimit + HISTORY_PAGE_SIZE);
+          setHistoryLimit(next);
+          void loadHistory(followedRef?.name ?? null, next);
+        }}
+        loadingMore={historyLoading}
+        onCheckout={handleCheckoutBranch}
+        onCreateBranch={handleCreateBranch}
+        onOpenStashes={() => setStashOpen(true)}
+        onRevertCommit={() => void openActionDialog('revert')}
+        onResetCommit={() => void openActionDialog('reset')}
+        onCreateTag={() => void openActionDialog('tag')}
+      />
+    ) : null;
+
   return (
-    <div className="app-shell">
+    <div className="app-shell" ref={setRootEl} data-layout={mode} data-fullscreen={fullscreen}>
       <Header
         repo={panelData?.repo ?? null}
-        recentRepos={panelData?.recentRepos ?? []}
-        pinnedRepo={pinnedRepo}
         busy={busy}
-        onSelectRepo={handleSelectRepo}
-        onRefresh={() => void refreshState(undefined, { forceDraftSync: false })}
+        onRefresh={() => void refreshState({ forceDraftSync: false })}
         onSync={handleSync}
       />
 
-      <nav className="tabs" aria-label="功能页签">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'sessions' ? 'active' : ''}`}
-          onClick={() => setActiveTab('sessions')}
-        >
-          会话提交
-          {totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'changes' ? 'active' : ''}`}
-          onClick={() => setActiveTab('changes')}
-        >
-          全部变更
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'branches' ? 'active' : ''}`}
-          onClick={() => setActiveTab('branches')}
-        >
-          分支/暂存
-        </button>
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === 'history' ? 'active' : ''}`}
-          onClick={() => setActiveTab('history')}
-        >
-          历史
-        </button>
+      <nav className="tabs" role="tablist" aria-label="功能页签">
+        {(
+          [
+            { id: 'overview', label: 'Git 总览' },
+            { id: 'changes', label: '变更记录' },
+            { id: 'settings', label: '设置' },
+          ] as const
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+            {tab.id === 'changes' && totalFiles > 0 && (
+              <span className="tab-badge">{totalFiles}</span>
+            )}
+          </button>
+        ))}
       </nav>
 
-      <main className="main-body">
+      <main
+        className={`main-body main-body--${mode}${
+          panelData?.repo && activeTab === 'changes' ? ' main-body--changes' : ''
+        }${activeTab === 'settings' ? ' main-body--settings' : ''}`}
+      >
         {!connected ? (
           <div className="empty-state">正在连接 Antigravity 宿主...</div>
+        ) : activeTab === 'settings' ? (
+          panelData && (
+            <SettingsPage
+              prefs={panelData.prefs}
+              commitRules={panelData.commitRules}
+              busy={busy || aiGenerating}
+              onSaveCommitRules={handleSaveCommitRules}
+            />
+          )
         ) : !panelData?.repo ? (
           <div className="empty-state">
-            {panelData?.error || '未检测到活跃 Git 仓库，请通过上方“路径”切换本地仓库。'}
+            {panelData?.error ||
+              '未检测到当前会话的 Git 工作区。面板会自动跟随所在工作区，请先在编辑器中打开一个 Git 项目。'}
           </div>
+        ) : activeTab === 'overview' ? (
+          overviewNode
         ) : (
           <>
-            {panelData.repo.hasConflicts && (
-              <div className="notice notice-warn" role="status">
-                <span>
-                  当前仓库处于合并冲突状态。请先在编辑器里解决冲突并暂存，再提交；暂不支持在面板内解决冲突。
-                </span>
-              </div>
-            )}
-
-            {panelData.repo.isDetached && !panelData.repo.hasConflicts && (
-              <div className="notice notice-warn" role="status">
-                <span>
-                  当前处于游离 HEAD（detached HEAD），提交不会落到任何分支。需要保留改动时请先新建分支。
-                </span>
-              </div>
-            )}
-
-            {(activeTab === 'sessions' || activeTab === 'changes') && (
-              <CommitBox
-                message={commitMessage}
-                onChangeMessage={handleChangeMessage}
-                selectedCount={selectedList.length}
-                stagedCount={stagedFiles.length}
-                commitModeLabel={commitModeLabel}
-                commitRules={panelData.commitRules}
-                includeTrailer={panelData.prefs.includeSessionTrailer}
-                onToggleTrailer={(checked) => {
-                  void runPanelMutation(async () => {
-                    await callTool('app_update_prefs', { includeSessionTrailer: checked });
-                    return {
-                      nextPanel: {
-                        ...panelData,
-                        prefs: { ...panelData.prefs, includeSessionTrailer: checked },
-                      },
-                    };
-                  });
+            {mode === 'narrow' ? (
+              /* Narrow keeps the pre-existing single column; the drawer below
+                 the shell renders the diff. */
+              tabBody
+            ) : (
+              <Workspace
+                mode={mode}
+                split={split}
+                container={rootEl}
+                diff={{
+                  title: diffDrawer?.title ?? null,
+                  diffText: diffDrawer?.diffText ?? '',
+                  loading: diffDrawer?.loading ?? false,
+                  stagedMode: diffDrawer?.stagedMode,
+                  canToggleStaged: Boolean(diffDrawer?.filePath),
+                  onToggleStaged: diffDrawer?.filePath
+                    ? (nextStaged) => {
+                        const target = panelData.repo?.files.find(
+                          (f) => f.path === diffDrawer.filePath,
+                        );
+                        if (target) void handleViewFileDiff(target, nextStaged);
+                      }
+                    : undefined,
+                  onOpenFile: diffDrawer?.filePath
+                    ? () => void handleOpenFileInEditor(diffDrawer.filePath!)
+                    : undefined,
+                  emptyHint: emptyDiffHint,
                 }}
-                busy={busy}
-                aiGenerating={aiGenerating}
-                autoCommitting={autoCommitting}
-                onFastDraft={() => void handleFastDraft()}
-                onAiGenerate={() => void handleAiGenerate()}
-                onClear={() => handleChangeMessage('')}
-                onCommit={() => executeCommit(false)}
-                onAmendCommit={() => executeCommit(false, true)}
-                canCommit={canCommit}
-                canAmend={!panelData.repo?.isInitialCommit}
-              />
-            )}
-
-            {activeTab === 'sessions' && (
-              <SessionsTab
-                sessions={panelData.sessions}
-                selectedFiles={selectedFiles}
-                busy={busy}
-                onToggleFile={handleToggleFile}
-                onSelectOnlySession={handleSelectOnlySession}
-                onStageSession={(group) => handleStageFiles(group.files.map((f) => f.path))}
-                onDraftForSession={handleDraftForSession}
-                onViewDiff={(f) => void handleViewFileDiff(f)}
-                onOpenFile={(p) => void handleOpenFileInEditor(p)}
-                onStageFile={(p, isStaged) =>
-                  isStaged ? handleUnstageFiles([p]) : handleStageFiles([p])
-                }
-                onDiscardFile={handleDiscardFile}
-                onReassignFile={handleReassignFile}
-              />
-            )}
-
-            {activeTab === 'changes' && (
-              <ChangesTab
-                files={panelData.repo.files}
-                busy={busy}
-                aiGenerating={aiGenerating}
-                onStageFiles={(files) => handleStageFiles(files)}
-                onUnstageFiles={(files) => handleUnstageFiles(files)}
-                onStageAll={() => handleStageFiles([], true)}
-                onUnstageAll={() => handleUnstageFiles([], true)}
-                onDiscardFile={handleDiscardFile}
-                onViewDiff={(f, staged) => void handleViewFileDiff(f, staged)}
-                onOpenFile={(p) => void handleOpenFileInEditor(p)}
-                onCommitStaged={() => executeCommit(true)}
-                commitMessage={commitMessage}
-              />
-            )}
-
-            {activeTab === 'branches' && (
-              <BranchesTab
-                branches={panelData.branches}
-                stashes={panelData.stashes}
-                busy={busy}
-                onCheckoutBranch={(name) => {
-                  if (!currentRepoRoot) return;
-                  void runPanelMutation(async () => {
-                    const res = await callTool('git_branch', {
-                      repoPath: currentRepoRoot,
-                      action: 'checkout',
-                      name,
-                    });
-                    const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-                    return { successMsg: `已切换到分支 ${name}`, nextPanel: sc?.panelData };
-                  });
-                }}
-                onCreateBranch={(name) => {
-                  if (!currentRepoRoot) return;
-                  void runPanelMutation(async () => {
-                    const res = await callTool('git_branch', {
-                      repoPath: currentRepoRoot,
-                      action: 'create',
-                      name,
-                    });
-                    const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-                    return { successMsg: `已创建并切换到分支 ${name}`, nextPanel: sc?.panelData };
-                  });
-                }}
-                onPushStash={(msg) => {
-                  if (!currentRepoRoot) return;
-                  void runPanelMutation(async () => {
-                    const res = await callTool('git_stash', {
-                      repoPath: currentRepoRoot,
-                      action: 'push',
-                      message: msg || undefined,
-                      includeUntracked: true,
-                    });
-                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-                    return { successMsg: sc?.message || '已创建 Stash', nextPanel: sc?.panelData };
-                  });
-                }}
-                onPopStash={(ref) => {
-                  if (!currentRepoRoot) return;
-                  void runPanelMutation(async () => {
-                    const res = await callTool('git_stash', {
-                      repoPath: currentRepoRoot,
-                      action: 'pop',
-                      ref,
-                    });
-                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-                    return { successMsg: sc?.message || `已弹出 ${ref}`, nextPanel: sc?.panelData };
-                  });
-                }}
-                onDropStash={(ref) => {
-                  if (!currentRepoRoot) return;
-                  void runPanelMutation(async () => {
-                    const res = await callTool('git_stash', {
-                      repoPath: currentRepoRoot,
-                      action: 'drop',
-                      ref,
-                    });
-                    const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-                    return { successMsg: sc?.message || `已删除 ${ref}`, nextPanel: sc?.panelData };
-                  });
-                }}
-              />
-            )}
-
-            {activeTab === 'history' && (
-              <HistoryTab
-                logs={panelData.logs}
-                busy={busy}
-                onInspectCommit={(entry) => void handleInspectCommit(entry)}
-              />
+              >
+                {tabBody}
+              </Workspace>
             )}
           </>
         )}
       </main>
 
-      {diffDrawer && (
+      {actionDialog === 'revert' && actionCommit && (
+        <RevertDialog
+          entry={actionCommit}
+          busy={actionBusy}
+          error={actionError}
+          onConfirm={handleRevertCommit}
+          onClose={closeActionDialog}
+        />
+      )}
+
+      {actionDialog === 'reset' && actionCommit && (
+        <ResetDialog
+          entry={actionCommit}
+          busy={actionBusy}
+          error={actionError}
+          lostFiles={resetPreview?.files ?? null}
+          untrackedFiles={resetPreview?.untracked ?? null}
+          previewLoading={resetPreviewLoading}
+          onConfirm={handleResetCommit}
+          onClose={closeActionDialog}
+        />
+      )}
+
+      {actionDialog === 'tag' && actionCommit && (
+        <TagDialog
+          entry={actionCommit}
+          busy={actionBusy}
+          error={actionError}
+          onCreate={handleCreateTag}
+          onClose={closeActionDialog}
+        />
+      )}
+
+      {discardPrompt && (
+        <DiscardDialog
+          paths={discardPrompt}
+          keepStaged={stagedFiles.length > 0}
+          busy={busy}
+          onConfirm={() => void confirmDiscardMany()}
+          onClose={() => setDiscardPrompt(null)}
+        />
+      )}
+
+      {stashOpen && panelData?.repo && (
+        <StashDialog
+          stashes={panelData.stashes}
+          busy={busy}
+          onPush={handlePushStash}
+          onPop={handlePopStash}
+          onDrop={handleDropStash}
+          onClose={() => setStashOpen(false)}
+        />
+      )}
+
+      {/* The drawer shows in the narrow layout (where it replaces the diff
+          pane) and whenever the state demands an overlay (a commit file diff
+          peeked from the overview, which owns no diff pane). */}
+      {diffDrawer && (mode === 'narrow' || diffDrawer.overlay) && (
         <DiffDrawer
           title={diffDrawer.title}
           diffText={diffDrawer.diffText}
           loading={diffDrawer.loading}
-          canToggleStaged={Boolean(diffDrawer.filePath)}
+          canToggleStaged={Boolean(diffDrawer.filePath) && !diffDrawer.overlay}
           stagedMode={diffDrawer.stagedMode}
           onToggleStaged={
-            diffDrawer.filePath
+            diffDrawer.filePath && !diffDrawer.overlay
               ? (nextStaged) => {
                   const target = panelData?.repo?.files.find((f) => f.path === diffDrawer.filePath);
                   if (target) void handleViewFileDiff(target, nextStaged);
@@ -1108,8 +1759,9 @@ export default function App() {
             className="btn btn-xs btn-ghost"
             onClick={() => setToast(null)}
             style={{ color: 'inherit' }}
+            aria-label="关闭提示"
           >
-            ✕
+            <Icon name="close" />
           </button>
         </div>
       )}

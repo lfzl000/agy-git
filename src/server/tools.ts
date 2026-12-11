@@ -4,29 +4,38 @@ import path from 'node:path';
 import {
   checkoutBranch,
   commitFiles,
+  createTag,
   discardFiles,
   dropStash,
   fetchRemote,
   findRepoRoot,
   getCommitDetail,
+  getCommitFileDiff,
+  getChangeStats,
+  getCommitSummary,
   getFileDiff,
   getFilesCombinedDiff,
   getLog,
   getRepoStatus,
   listBranches,
   listStashes,
+  listTags,
+  previewResetLoss,
   popStash,
   pullRemote,
   pushRemote,
   pushStash,
+  resetToCommit,
+  revertCommit,
   stageAll,
   stageFiles,
   unstageAll,
   unstageFiles,
 } from '../shared/git.js';
-import { discoverCommitRules, generateRuleBasedDraft } from '../shared/commit-rules.js';
+import { generateRuleBasedDraft, resolveCommitRules } from '../shared/commit-rules.js';
 import type { PluginStore } from '../shared/store.js';
-import type { PanelData, PanelTab, SessionChangeGroup } from '../shared/types.js';
+import { COMMIT_RULE_SOURCES, getCommitRuleSource } from '../shared/types.js';
+import type { CommitRuleInfo, PanelData, PanelTab, SessionChangeGroup, UserPrefs } from '../shared/types.js';
 import { generateAiCommitDraft } from './ai-draft.js';
 import { fetchConversationTitle, fetchLatestConversationMeta } from './conversation.js';
 
@@ -72,8 +81,8 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
         },
         tab: {
           type: 'string',
-          enum: ['sessions', 'changes', 'branches', 'history'],
-          description: '可选：打开时默认展示的标签页',
+          enum: ['overview', 'changes'],
+          description: '可选：打开时默认展示的标签页（Git 总览 / 变更记录）',
         },
       },
     },
@@ -105,9 +114,9 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   },
   {
     name: 'git_commit_context',
-    title: '获取 AGENTS.md 与变更上下文',
+    title: '获取提交规则与变更上下文',
     description:
-      '读取项目的 AGENTS.md / GEMINI.md / .agents/rules 提交规范，并聚合指定会话或文件的精简 git diff 与会话意图，用于生成严格符合项目规范的 commit message。',
+      '读取设置中选定的提交规则，并聚合指定会话或文件的精简 git diff 与会话意图。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -166,7 +175,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
         stageAll: { type: 'boolean', description: '可选：未传 files/sessionId 时是否先暂存全部改动' },
         includeSessionTrailer: {
           type: 'boolean',
-          description: '可选：是否在末尾附带 Antigravity-Session trailer（默认读取插件偏好与 AGENTS.md 规则）',
+          description: '可选：是否附带 Antigravity-Session trailer。自定义规则禁止时不附带。',
         },
         amend: { type: 'boolean', description: '可选：是否追加修改上一次提交（git commit --amend）' },
       },
@@ -322,6 +331,129 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
+    name: 'app_commit_summary',
+    title: '获取提交文件列表与统计',
+    description:
+      '供 MCP App UI 展示某次提交的文件列表与 +N −M 增删行统计（一次调用返回全部文件，不按文件批量拉取）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+      },
+      required: ['hash'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_revert_commit',
+    title: '还原此提交',
+    description:
+      '供 MCP App UI 在用户确认后还原指定提交（新增一个 revert 提交，不重写历史）。冲突或目标文件被未提交改动占用时自动取消并保持工作区不变。合并提交需要主线，面板不支持，会直接拒绝。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+        confirm: {
+          type: 'boolean',
+          description: '必须显式为 true；缺省时拒绝执行（供 UI 的二次确认使用）',
+        },
+      },
+      required: ['hash', 'confirm'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_reset_commit',
+    title: '重置到此提交',
+    description:
+      '供 MCP App UI 在用户确认后把当前分支移到指定提交。mode=soft 保留改动在暂存区，mixed 保留在工作区，hard 丢弃已跟踪文件的未提交改动（未跟踪文件永不删除；mode=hard 时会把将要丢弃的文件列在错误信息里）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+        mode: { type: 'string', enum: ['soft', 'mixed', 'hard'], description: '默认 mixed' },
+        confirm: {
+          type: 'boolean',
+          description: '必须显式为 true；hard 模式还要求 confirmHard=true',
+        },
+        confirmHard: {
+          type: 'boolean',
+          description: 'mode=hard 时必须为 true，表示用户已看到将被丢弃的文件列表',
+        },
+      },
+      required: ['hash', 'confirm'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_preview_reset',
+    title: '预览重置将丢弃的改动',
+    description: '供 MCP App UI 在重置确认框里列出 hard 重置会丢弃的已跟踪文件，以及不会被删除的未跟踪文件。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+      },
+      required: ['hash'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_create_tag',
+    title: '创建标签',
+    description:
+      '供 MCP App UI 在用户确认后于指定提交创建标签。填了 message 创建附注标签（annotated），否则创建轻量标签。已存在的标签不会被移动。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+        name: { type: 'string' },
+        message: { type: 'string', description: '可选：填写后创建附注标签' },
+        confirm: {
+          type: 'boolean',
+          description: '必须显式为 true；缺省时拒绝执行',
+        },
+      },
+      required: ['hash', 'name', 'confirm'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_commit_log',
+    title: '按引用读取提交历史',
+    description: '供 MCP App UI 在总览里按分支 / 标签 / HEAD 读取提交历史（含父提交与装饰信息）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        ref: { type: 'string', description: '分支、标签或 HEAD；省略时为 HEAD' },
+        limit: { type: 'number', description: '返回条数（1-400，默认 60）' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_commit_file_diff',
+    title: '获取提交中单文件 Diff',
+    description: '供 MCP App UI 查看某次提交里单个文件的 patch（合并提交按第一父提交计算）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoPath: { type: 'string' },
+        hash: { type: 'string' },
+        filePath: { type: 'string' },
+        origPath: { type: 'string', description: '重命名/复制前的路径，用于让 patch 路径过滤同时命中两侧' },
+      },
+      required: ['hash', 'filePath'],
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
     name: 'app_generate_fast_draft',
     title: '即时规则生成 Commit 草稿',
     description: '供 MCP App UI 根据 AGENTS.md 规则、选中文件和会话标题即时生成 commit 草稿。',
@@ -388,12 +520,15 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'app_update_prefs',
     title: '更新用户偏好',
-    description: '供 MCP App UI 持久化 includeSessionTrailer、lastSelectedRepo 等偏好设置。',
+    description: '供 MCP App UI 持久化溯源标记、最近仓库和自定义提交规则。',
     inputSchema: {
       type: 'object',
       properties: {
+        repoPath: { type: 'string' },
         includeSessionTrailer: { type: 'boolean' },
         lastSelectedRepo: { type: ['string', 'null'] },
+        customCommitRules: { type: 'string', description: '全局提交规则内容。' },
+        commitRuleSource: { type: 'string', enum: COMMIT_RULE_SOURCES },
       },
     },
     _meta: { ui: { visibility: ['app'] } },
@@ -457,6 +592,68 @@ function getSafeProcessCwd(pluginRootReal?: string): string | undefined {
   }
 }
 
+/**
+ * How long a hook observation counts as "the workspace right now".
+ *
+ * The hook fires on every invocation and on every tracked tool call, so a
+ * modern timestamp means this session is (or was, moments ago) working in that
+ * repository. Beyond this window the observation is a hint, not a fact, and the
+ * older, explicit signals get their turn.
+ */
+export const LIVE_REPO_TTL_MS = 30 * 60_000;
+
+/** `true` when `stamp` is recent enough to describe the current session. */
+function isObservationFresh(stamp: string | undefined, now = Date.now()): boolean {
+  if (!stamp) return false;
+  const seen = Date.parse(stamp);
+  if (Number.isNaN(seen)) return false;
+  const age = now - seen;
+  // A clock skewed into the future would otherwise freeze this signal on
+  // forever; treat anything far ahead as unusable rather than "very fresh".
+  return age >= -60_000 && age <= LIVE_REPO_TTL_MS;
+}
+
+/** `true` when the hook reported a repository for this session recently. */
+export function isActiveRepoFresh(
+  runtime: { activeRepoRoot?: string; activeRepoSeenAt?: string },
+  now = Date.now(),
+): boolean {
+  return Boolean(runtime.activeRepoRoot) && isObservationFresh(runtime.activeRepoSeenAt, now);
+}
+
+/** `true` when the hook recently reported where the session is, repo or not. */
+export function isWorkspaceObservationFresh(
+  runtime: { activeRepoSeenAt?: string },
+  now = Date.now(),
+): boolean {
+  return isObservationFresh(runtime.activeRepoSeenAt, now);
+}
+
+/**
+ * Decide which repository the panel is about.
+ *
+ * The order below is the whole point of this function, and it took real
+ * failures to get right:
+ *
+ *   1. An explicit `repoPath` tool argument.
+ *   2. Live roots / workspace metadata the host attached to *this* call.
+ *   3. The repository the hook recorded for this conversation.
+ *   4. The repository the hook last observed.
+ *   5. The newest conversation's mapping, when the host did not say which
+ *      conversation this is.
+ *   6. Project mappings.
+ *   7. Last-resort fallbacks: the last manual selection, cwd, recently used
+ *      repos, filesystem discovery.
+ *
+ * Steps 3–4 outrank step 6 deliberately, and not because they are newer — an
+ * old runtime file has no timestamps at all. They outrank it because the two
+ * signals are not equally trustworthy: the hook is a fresh process per
+ * invocation that reads the live environment, whereas this server's
+ * `ANTIGRAVITY_PROJECT_ID` was frozen when the long-lived process spawned and
+ * never follows the user into another project. Ranking that map above the hook
+ * pinned the panel to whichever repository the editor was in when the server
+ * started — the "it opened someone else's repository" report.
+ */
 export async function resolveTargetRepo(
   store: PluginStore,
   requestedRepoPath?: string,
@@ -465,46 +662,115 @@ export async function resolveTargetRepo(
   const runtime = store.getRuntime();
   const prefs = store.getPrefs();
 
-  const convId = ctx.conversationId?.trim() || process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
-  const projId =
-    ctx.projectId?.trim() ||
-    (process.env.ANTIGRAVITY_PROJECT_ID && process.env.ANTIGRAVITY_PROJECT_ID !== 'outside-of-project'
+  // Two kinds of identity, and the difference matters:
+  //
+  //   - per-call `_meta` is live: the host attached it to *this* request, so it
+  //     names the conversation/project the user is in right now;
+  //   - the environment variables were captured when this long-lived server
+  //     process spawned and never change, so after the user switches projects
+  //     they name the project they *used to* be in.
+  //
+  // Ranking the frozen kind above the hook is what pinned the panel to the wrong
+  // repository; ranking the live kind above it is correct.
+  const liveConvId = ctx.conversationId?.trim();
+  const liveProjId = ctx.projectId?.trim();
+  const envConvId = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
+  const envProjId =
+    process.env.ANTIGRAVITY_PROJECT_ID && process.env.ANTIGRAVITY_PROJECT_ID !== 'outside-of-project'
       ? process.env.ANTIGRAVITY_PROJECT_ID.trim()
-      : undefined);
+      : undefined;
 
-  const mappedFromCtx = [
-    convId ? runtime.conversationRepoMap?.[convId] : undefined,
-    projId ? runtime.projectRepoMap?.[projId] : undefined,
-  ];
+  // The conversation the hook recorded *together with* the repository. Pairing
+  // is what makes it trustworthy: `activeConversationId` alone is also written
+  // by hook events that carry no workspace, and `activeRepoRoot` alone was also
+  // written by the (now removed) repository picker. Only the pair means "this
+  // conversation was in this repository".
+  //
+  // Records written before the pairing existed have no `activeRepoConvId`. They
+  // are recognised by the missing timestamp — every observation written by this
+  // build is stamped — and fall back to the conversation map, which the hook has
+  // always written per conversation.
+  const observedConvId =
+    runtime.activeRepoConvId?.trim() ||
+    (runtime.activeRepoSeenAt ? undefined : runtime.activeConversationId?.trim());
 
-  let mappedFromLatest: Array<string | undefined> = [];
+  const liveConvMapped = liveConvId ? runtime.conversationRepoMap?.[liveConvId] : undefined;
+  const liveProjMapped = liveProjId ? runtime.projectRepoMap?.[liveProjId] : undefined;
+  const envConvMapped = envConvId ? runtime.conversationRepoMap?.[envConvId] : undefined;
+  const envProjMapped = envProjId ? runtime.projectRepoMap?.[envProjId] : undefined;
+  const observedConvMapped = observedConvId
+    ? runtime.conversationRepoMap?.[observedConvId]
+    : undefined;
+
+  let latestMapped: string | undefined;
   const hasExplicitOrLiveRoot = Boolean(
-    requestedRepoPath || (ctx.roots && ctx.roots.length > 0) || (ctx.metaWorkspacePaths && ctx.metaWorkspacePaths.length > 0),
+    requestedRepoPath ||
+      (ctx.roots && ctx.roots.length > 0) ||
+      (ctx.metaWorkspacePaths && ctx.metaWorkspacePaths.length > 0),
   );
   if (!hasExplicitOrLiveRoot && !ctx.skipRemoteLookup) {
     const latest = await fetchLatestConversationMeta();
     if (latest) {
-      mappedFromLatest = [
-        runtime.conversationRepoMap?.[latest.id],
-        latest.projectId ? runtime.projectRepoMap?.[latest.projectId] : undefined,
-      ];
+      latestMapped =
+        runtime.conversationRepoMap?.[latest.id] ||
+        (latest.projectId ? runtime.projectRepoMap?.[latest.projectId] : undefined);
     }
   }
 
-  const candidates: Array<string | undefined> = [
+  const observedRoot = runtime.activeRepoRoot;
+  // An observation written by this build always carries a stamp or a paired
+  // conversation. A root with neither is a leftover from the removed repository
+  // picker (or an older build): it records a *selection*, not where the session
+  // is, so it is only a last resort.
+  const observedRootIsCurrent = Boolean(runtime.activeRepoSeenAt || runtime.activeRepoConvId);
+  const workspaceIsFresh = isWorkspaceObservationFresh(runtime);
+  // The hook looked at the session's cwd, recently, and found no repository
+  // there. That is an answer, not a miss — but only for the *inferred* signals:
+  // an explicit `repoPath` and the host's live roots for this call still
+  // describe something real.
+  const observedNoRepo = workspaceIsFresh && !observedRoot && Boolean(runtime.activeWorkspacePath);
+
+  const liveCandidates: Array<string | undefined> = [
     requestedRepoPath,
     ...(ctx.roots ?? []),
     ...(ctx.metaWorkspacePaths ?? []),
-    ...mappedFromCtx,
-    ...mappedFromLatest,
-    runtime.activeRepoRoot,
-    prefs.lastSelectedRepo || undefined,
-    getSafeProcessCwd(ctx.pluginRootReal),
-    ...runtime.recentRepos,
-    ...(ctx.skipDiscovery ? [] : discoverLocalWorkspaceRepos()),
   ];
 
-  for (const candidate of candidates) {
+  // Everything from here down is inference from history. When the session is
+  // known to be outside any repository, using it would show a project the user
+  // has already left — the bug this function exists to prevent.
+  const inferredCandidates: Array<string | undefined> = observedNoRepo
+    ? []
+    : [
+        // Live identity from this call's `_meta`: the host is telling us which
+        // conversation and project the user is in right now.
+        liveConvMapped,
+        liveProjMapped,
+        // The pair the hook wrote for the conversation it last saw. It is
+        // consistent by construction (the hook only ever records a repository
+        // together with its conversation), whereas `activeRepoRoot` on its own
+        // was also written by the removed repository picker — so when the two
+        // disagree, the conversation pair is the one to believe.
+        observedConvMapped,
+        observedRootIsCurrent ? observedRoot : undefined,
+        latestMapped,
+        // Frozen-at-spawn identity: the weakest mapping, because it cannot have
+        // followed the user into another project.
+        envConvMapped,
+        envProjMapped,
+        getSafeProcessCwd(ctx.pluginRootReal),
+        ...runtime.recentRepos,
+        // Last resorts. A legacy root and the old picker's preference are the
+        // two values most likely to name a repository the user has left, so
+        // they come only after everything that follows the session. `prefs` is
+        // read here for one release so an upgrade does not lose an existing
+        // installation's only hint.
+        ...(observedRootIsCurrent ? [] : [observedRoot]),
+        prefs.lastSelectedRepo || undefined,
+        ...(ctx.skipDiscovery ? [] : discoverLocalWorkspaceRepos()),
+      ];
+
+  for (const candidate of [...liveCandidates, ...inferredCandidates]) {
     if (!candidate) continue;
     const root = await findRepoRoot(candidate);
     if (root) return root;
@@ -571,28 +837,35 @@ export async function buildPanelData(
       activeConversationId,
       recentRepos: mergedRepos,
       sessions: [],
-      commitRules: null,
+      commitRules: getCommitRuleSource(prefs) === 'project' ? null : resolveCommitRules(null, [], prefs),
       draft: null,
       branches: [],
       stashes: [],
       logs: [],
+      tags: [],
       prefs,
       initialTab: opts.tab,
-      error: '未找到 Git 仓库。请先在工作区打开 Git 项目，或从上方下拉框/路径切换仓库。',
+      error:
+        '未检测到当前会话正在使用的 Git 工作区。请在编辑器中打开一个 Git 项目后再打开本面板；' +
+        '面板会自动跟随所在工作区，无需手动选择仓库。',
     };
   }
 
   // Persist user-chosen repo only on explicit selection, not background/auto resolution.
   if (opts.persistSelection && opts.repoPath) {
-    store.updateRuntime({ activeRepoRoot: repoRoot });
+    // Only the preference. `activeRepoRoot` is the hook's observation slot: a
+    // display-layer selection written into it would outlive the session that
+    // made it and keep claiming to be "where the user is now" long after they
+    // moved on — which is exactly how a panel ended up showing another project.
     store.updatePrefs({ lastSelectedRepo: repoRoot });
   }
 
-  const [repo, branches, stashes, logs] = await Promise.all([
+  const [repo, branches, stashes, logs, tags] = await Promise.all([
     getRepoStatus(repoRoot),
     listBranches(repoRoot),
     listStashes(repoRoot),
     getLog(repoRoot, 25),
+    listTags(repoRoot),
   ]);
 
   const sessions = await store.buildSessionGroups(
@@ -602,9 +875,16 @@ export async function buildPanelData(
     (convId) => fetchConversationTitle(convId),
   );
 
-  const commitRules = discoverCommitRules(
+  // Both numbers the stats bar needs: the line totals (two numstat diffs) and
+  // the newest change time. A repository with no changes still gets a stats
+  // object, so the bar can tell "0 files" apart from "not computed".
+  const stats = await getChangeStats(repoRoot, repo.files).catch(() => undefined);
+
+  const currentPrefs = store.getPrefs();
+  const commitRules = resolveCommitRules(
     repoRoot,
     repo.files.map((f) => f.path),
+    currentPrefs,
   );
   const draft = store.getDraft(repoRoot);
   const updatedRuntime = store.getRuntime();
@@ -622,7 +902,9 @@ export async function buildPanelData(
     branches,
     stashes,
     logs,
-    prefs: store.getPrefs(),
+    tags,
+    ...(stats ? { stats } : {}),
+    prefs: currentPrefs,
     initialTab: opts.tab,
   };
 }
@@ -635,9 +917,13 @@ function summarizePanelText(data: PanelData): string {
     (s) =>
       `- ${s.isCurrent ? '[当前会话] ' : ''}${s.title} (${s.conversationId}): ${s.files.length} 个文件`,
   );
-  const ruleSummary = data.commitRules?.sourceFiles.length
-    ? `已加载规范：${data.commitRules.sourceFiles.join(', ')}`
-    : '未发现 AGENTS.md（默认 Conventional Commits）';
+  const ruleSummary = data.commitRules?.source === 'global'
+    ? '已启用全局提交规则'
+    : data.commitRules?.source === 'default'
+      ? '已启用默认提交规则'
+      : data.commitRules?.sourceFiles.length
+        ? `已加载规范：${data.commitRules.sourceFiles.join(', ')}`
+        : '未发现 AGENTS.md（默认 Conventional Commits）';
 
   return [
     `仓库：${data.repo.repoName} (${data.repo.repoRoot})`,
@@ -694,6 +980,44 @@ export async function handleToolCall(
       };
     }
 
+    if (name === 'app_update_prefs') {
+      const patch: Partial<UserPrefs> = {};
+      let commitRules: CommitRuleInfo | null | undefined;
+      if (typeof rawArgs.includeSessionTrailer === 'boolean') {
+        patch.includeSessionTrailer = rawArgs.includeSessionTrailer;
+      }
+      if (rawArgs.lastSelectedRepo === null || rawArgs.lastSelectedRepo === '') {
+        patch.lastSelectedRepo = undefined;
+      } else if (typeof rawArgs.lastSelectedRepo === 'string') {
+        patch.lastSelectedRepo = rawArgs.lastSelectedRepo;
+      }
+      if (typeof rawArgs.customCommitRules === 'string') {
+        patch.customCommitRules = rawArgs.customCommitRules.trim() || undefined;
+      }
+      const requestedSource = COMMIT_RULE_SOURCES.find((source) => source === rawArgs.commitRuleSource);
+      if (rawArgs.commitRuleSource !== undefined && !requestedSource) {
+        return { isError: true, content: [{ type: 'text', text: '无效的提交规则来源。' }] };
+      }
+      if (requestedSource) patch.commitRuleSource = requestedSource;
+      if (requestedSource || typeof rawArgs.customCommitRules === 'string') {
+        const repoRoot = typeof rawArgs.repoPath === 'string' && rawArgs.repoPath
+          ? await findRepoRoot(rawArgs.repoPath)
+          : null;
+        const files = repoRoot ? (await getRepoStatus(repoRoot)).files.map((file) => file.path) : [];
+        const nextPrefs = { ...store.getPrefs(), ...patch };
+        const source = getCommitRuleSource(nextPrefs);
+        if (source === 'global' && !nextPrefs.customCommitRules?.trim()) {
+          return { isError: true, content: [{ type: 'text', text: '请先填写全局提交规则。' }] };
+        }
+        commitRules = source === 'project' && !repoRoot ? null : resolveCommitRules(repoRoot, files, nextPrefs);
+      }
+      const prefs = store.updatePrefs(patch);
+      return {
+        content: [{ type: 'text', text: '偏好已保存。' }],
+        structuredContent: { prefs, ...(commitRules === undefined ? {} : { commitRules }) },
+      };
+    }
+
     // All remaining tools require a valid Git repository.
     const repoPathArg = typeof rawArgs.repoPath === 'string' ? rawArgs.repoPath : undefined;
     const repoRoot = await resolveTargetRepo(store, repoPathArg, ctx);
@@ -738,7 +1062,7 @@ export async function handleToolCall(
         targetGroup = groups.find((g) => g.conversationId === sessionId);
       }
 
-      const rules = discoverCommitRules(repoRoot, targetFiles);
+      const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
       const diff =
         targetFiles.length > 0
           ? await getFilesCombinedDiff(repoRoot, targetFiles, 28 * 1024)
@@ -761,7 +1085,7 @@ export async function handleToolCall(
         `- 目标文件 (${targetFiles.length})：${targetFiles.join(', ') || '无'}`,
         ...(sharedWarnings.length > 0 ? [`- ⚠️ 多会话共用文件警告：\n  ${sharedWarnings.join('\n  ')}`] : []),
         '',
-        '## 项目 AGENTS.md / 提交规范',
+        '## 生效的提交规则',
         rules.rawExcerpt || '(项目未发现 AGENTS.md，默认使用 Conventional Commits 规范)',
         '',
         '## 变更 Diff',
@@ -805,7 +1129,7 @@ export async function handleToolCall(
 
       const panelData = await buildPanelData(store, {
         repoPath: repoRoot,
-        tab: 'sessions',
+        tab: 'changes',
         persistSelection: false,
         ctx,
       });
@@ -860,7 +1184,7 @@ export async function handleToolCall(
         };
       }
 
-      const rules = discoverCommitRules(repoRoot, targetFiles);
+      const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
       const diff = await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024);
       const aiRes = await generateAiCommitDraft({
         repoRoot,
@@ -968,7 +1292,7 @@ export async function handleToolCall(
         explicitFiles.length > 0 ? explicitFiles : group ? group.files.map((f) => f.path) : status.files.map((f) => f.path),
       );
       const selectedEntries = status.files.filter((f) => fileSet.has(f.path));
-      const rules = discoverCommitRules(repoRoot, Array.from(fileSet));
+      const rules = resolveCommitRules(repoRoot, Array.from(fileSet), store.getPrefs());
       const draftMessage = generateRuleBasedDraft(selectedEntries, rules, {
         title: group && !group.isUnassigned ? group.title : undefined,
         userInput: group?.subtitle,
@@ -1012,11 +1336,12 @@ export async function handleToolCall(
       }
 
       const prefs = store.getPrefs();
-      const rules = discoverCommitRules(repoRoot, filesToCommit);
-      const wantTrailer =
+      const rules = resolveCommitRules(repoRoot, filesToCommit, prefs);
+      const requestedTrailer =
         typeof rawArgs.includeSessionTrailer === 'boolean'
           ? rawArgs.includeSessionTrailer
           : prefs.includeSessionTrailer && rules.allowSessionTrailer;
+      const wantTrailer = requestedTrailer && (rules.source !== 'global' || rules.allowSessionTrailer);
 
       const trailerId =
         wantTrailer && sessionId && sessionId !== 'unassigned'
@@ -1198,6 +1523,143 @@ export async function handleToolCall(
       };
     }
 
+    // ---- History-rewriting actions ----
+    // Each one requires an explicit `confirm: true`, so a model calling the
+    // tool on its own initiative (without the UI's confirmation step) cannot
+    // move HEAD or write refs by accident.
+    if (name === 'app_revert_commit') {
+      if (rawArgs.confirm !== true) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: '还原提交需要显式确认（confirm: true），本次未执行。' }],
+        };
+      }
+      const hash = String(rawArgs.hash ?? '');
+      const result = await revertCommit(repoRoot, hash);
+      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `已还原 ${hash.slice(0, 7)} → 新提交 [${result.shortHash}] ${result.subject}`,
+          },
+        ],
+        structuredContent: { ...result, panelData },
+      };
+    }
+
+    if (name === 'app_reset_commit') {
+      const mode = rawArgs.mode === 'soft' || rawArgs.mode === 'hard' ? rawArgs.mode : 'mixed';
+      if (rawArgs.confirm !== true) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: '重置分支需要显式确认（confirm: true），本次未执行。' }],
+        };
+      }
+      if (mode === 'hard' && rawArgs.confirmHard !== true) {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'hard 重置会丢弃未提交的改动，需要 confirmHard: true（先让用户看到将被丢弃的文件列表）。',
+            },
+          ],
+        };
+      }
+      const hash = String(rawArgs.hash ?? '');
+      const result = await resetToCommit(repoRoot, hash, mode);
+      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const lost =
+        result.lostFiles.length > 0 ? `，丢弃了 ${result.lostFiles.length} 个文件的未提交改动` : '';
+      return {
+        content: [
+          { type: 'text', text: `已将 ${mode} 重置到 ${result.shortHash}${lost}。` },
+        ],
+        structuredContent: { ...result, mode, panelData },
+      };
+    }
+
+    if (name === 'app_preview_reset') {
+      const hash = String(rawArgs.hash ?? '');
+      const preview = await previewResetLoss(repoRoot, hash);
+      return {
+        content: [
+          {
+            type: 'text',
+            text:
+              preview.files.length > 0
+                ? `hard 重置会丢弃这些文件的未提交改动：${preview.files.join('、')}`
+                : 'hard 重置不会丢弃任何未提交的改动。',
+          },
+        ],
+        structuredContent: { hash, ...preview },
+      };
+    }
+
+    if (name === 'app_create_tag') {
+      if (rawArgs.confirm !== true) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: '创建标签需要显式确认（confirm: true），本次未执行。' }],
+        };
+      }
+      const name_ = String(rawArgs.name ?? '');
+      const hash = String(rawArgs.hash ?? '');
+      const message = typeof rawArgs.message === 'string' ? rawArgs.message : undefined;
+      const result = await createTag(repoRoot, name_, hash, { message });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `已创建${message?.trim() ? '附注' : '轻量'}标签 ${result.name} → ${result.shortHash}`,
+          },
+        ],
+        structuredContent: { ...result, panelData },
+      };
+    }
+
+    if (name === 'app_commit_log') {
+      const ref = typeof rawArgs.ref === 'string' ? rawArgs.ref : undefined;
+      const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 60;
+      const logs = await getLog(repoRoot, limit, ref ? { ref } : {});
+      return {
+        content: [
+          { type: 'text', text: logs.length > 0 ? `已读取 ${logs.length} 条提交` : '该引用下没有提交。' },
+        ],
+        structuredContent: { ref: ref ?? 'HEAD', logs },
+      };
+    }
+
+    if (name === 'app_commit_summary') {
+      const hash = String(rawArgs.hash ?? '');
+      const summary = await getCommitSummary(repoRoot, hash);
+      const text =
+        summary.files.length > 0
+          ? `[${summary.hash.slice(0, 7)}] ${summary.files.length} 个文件` +
+            `${summary.additions > 0 ? ` +${summary.additions}` : ''}` +
+            `${summary.deletions > 0 ? ` −${summary.deletions}` : ''}` +
+            `${summary.hasBinary ? '（含二进制文件）' : ''}` +
+            `${summary.truncated ? '（列表已截断）' : ''}`
+          : '该提交没有文件变更。';
+      return {
+        content: [{ type: 'text', text }],
+        structuredContent: summary as unknown as Record<string, unknown>,
+      };
+    }
+
+    if (name === 'app_commit_file_diff') {
+      const hash = String(rawArgs.hash ?? '');
+      const filePath = String(rawArgs.filePath ?? '');
+      const origPath = typeof rawArgs.origPath === 'string' ? rawArgs.origPath : undefined;
+      const diff = await getCommitFileDiff(repoRoot, hash, { path: filePath, origPath });
+      return {
+        content: [{ type: 'text', text: diff }],
+        structuredContent: { hash, filePath, origPath: origPath ?? null, diff },
+      };
+    }
+
     if (name === 'app_discard_files') {
       const files = Array.isArray(rawArgs.files)
         ? rawArgs.files.filter((x): x is string => typeof x === 'string')
@@ -1234,23 +1696,6 @@ export async function handleToolCall(
       return {
         content: [{ type: 'text', text: '已更新文件会话归属。' }],
         structuredContent: { panelData },
-      };
-    }
-
-    if (name === 'app_update_prefs') {
-      const patch: Record<string, unknown> = {};
-      if (typeof rawArgs.includeSessionTrailer === 'boolean') {
-        patch.includeSessionTrailer = rawArgs.includeSessionTrailer;
-      }
-      if (rawArgs.lastSelectedRepo === null || rawArgs.lastSelectedRepo === '') {
-        patch.lastSelectedRepo = undefined;
-      } else if (typeof rawArgs.lastSelectedRepo === 'string') {
-        patch.lastSelectedRepo = rawArgs.lastSelectedRepo;
-      }
-      const prefs = store.updatePrefs(patch);
-      return {
-        content: [{ type: 'text', text: '偏好已保存。' }],
-        structuredContent: { prefs },
       };
     }
 

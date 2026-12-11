@@ -133,12 +133,19 @@ export async function handleHookPayload(
     (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
     '';
 
-  const repoRoot = candidateDir ? await findRepoRoot(candidateDir) : null;
+  // Never adopt the plugin's own checkout as the user's workspace.
+  const usableDir = candidateDir && !isPluginRoot(candidateDir) ? candidateDir : '';
+  const repoRoot = usableDir ? await findRepoRoot(usableDir) : null;
   const projectId = process.env.ANTIGRAVITY_PROJECT_ID?.trim();
 
+  // `null` rather than `undefined` when nothing was found: the hook *did* look,
+  // and saying so is what lets the panel drop a repository the session has left
+  // instead of reporting it forever. `undefined` would read as "no opinion".
   store.updateRuntime({
-    activeRepoRoot: repoRoot ?? undefined,
+    activeRepoRoot: repoRoot ?? (candidateDir ? null : undefined),
+    activeWorkspacePath: usableDir || null,
     activeConversationId: conversationId ?? undefined,
+    activeRepoConvId: repoRoot ? (conversationId ?? null) : null,
     projectId: projectId || undefined,
     conversationIdForRepo: conversationId ?? undefined,
   });
@@ -211,6 +218,35 @@ export async function handleHookPayload(
   }
 
   return {};
+}
+
+/**
+ * The plugin's own installation directory.
+ *
+ * The plugin is commonly installed as a symlink into the very repository it is
+ * being developed in, so its root is a perfectly valid Git repository. If a
+ * hook ever reported it as the session's workspace, the panel would follow the
+ * plugin's checkout instead of the user's project — and that is a mistake that
+ * looks like "the panel opened the wrong repo" rather than like a path bug.
+ */
+function pluginRootReal(): string | null {
+  const entry = process.argv[1];
+  if (!entry) return null;
+  try {
+    return fs.realpathSync(path.resolve(path.dirname(entry), '..'));
+  } catch {
+    return null;
+  }
+}
+
+function isPluginRoot(candidateDir: string): boolean {
+  const root = pluginRootReal();
+  if (!root) return false;
+  try {
+    return fs.realpathSync(candidateDir) === root;
+  } catch {
+    return false;
+  }
 }
 
 async function readStdinText(): Promise<string> {

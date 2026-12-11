@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { handleToolCall } from '../src/server/tools.js';
+import { buildCommitPrompt } from '../src/server/ai-draft.js';
 import { discoverCommitRules, generateRuleBasedDraft } from '../src/shared/commit-rules.js';
 import { runGit } from '../src/shared/git.js';
 import { PluginStore } from '../src/shared/store.js';
-import type { GitFileEntry } from '../src/shared/types.js';
+import type { CommitRuleInfo, GitFileEntry } from '../src/shared/types.js';
 
 const tempDirs: string[] = [];
 
@@ -67,6 +68,103 @@ describe('commit-rules discovery & drafting', () => {
     expect(rules.detectedStyle).toBe('conventional');
     expect(rules.language).toBe('zh');
     expect(rules.allowSessionTrailer).toBe(false);
+    expect(rules.previewExcerpt).toContain('Keep UI commit messages concise.');
+  });
+
+  it('previews only commit sections and their nested examples across project rule files', () => {
+    const root = makeTempDir();
+    fs.writeFileSync(path.join(root, 'AGENTS.md'), [
+      '## 核心玩法规则',
+      '- 有效交换立即提交并播放动画。',
+      '玩法说明。'.repeat(2000),
+      '## 提交信息规范',
+      '首行使用标签加中文简述。',
+      '### 示例',
+      '`[Mod] 更新卡牌排序逻辑`',
+      '## 编码规范',
+      '公开方法需要 XML 注释。',
+    ].join('\n'));
+    fs.writeFileSync(path.join(root, 'CLAUDE.md'), '## Commit Guidelines\nUse English.\n');
+    fs.writeFileSync(path.join(root, 'GEMINI.md'), '## 核心玩法规则\n有效交换立即提交。\n');
+
+    const rules = discoverCommitRules(root);
+
+    expect(rules.previewExcerpt).toContain('### [AGENTS.md]\n## 提交信息规范');
+    expect(rules.previewExcerpt).toContain('首行使用标签加中文简述。');
+    expect(rules.previewExcerpt).toContain('`[Mod] 更新卡牌排序逻辑`');
+    expect(rules.previewExcerpt).toContain('### [CLAUDE.md]\n## Commit Guidelines\nUse English.');
+    expect(rules.previewExcerpt).not.toMatch(/核心玩法|有效交换|编码规范|GEMINI\.md/);
+  });
+
+  it('returns an empty preview when project files contain no commit rules', () => {
+    const root = makeTempDir();
+    fs.writeFileSync(path.join(root, 'AGENTS.md'), '## 编码规范\n- 使用 4 空格缩进。\n');
+
+    expect(discoverCommitRules(root).previewExcerpt).toBe('');
+  });
+
+  it('preserves existing global settings and uses the selected rule source for preview, drafts and commits', async () => {
+    const repoPath = makeTempDir();
+    const store = new PluginStore(makeTempDir());
+    const opts = { skipRemoteLookup: true, skipDiscovery: true };
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      handleToolCall(store, name, { repoPath, ...args }, opts);
+    await runGit(repoPath, ['init', '-b', 'main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+    await runGit(repoPath, ['config', 'commit.template', '.gitmessage']);
+    fs.writeFileSync(path.join(repoPath, '.gitmessage'), '[<ticket>] <type>: <subject>\n');
+    fs.writeFileSync(path.join(repoPath, 'AGENTS.md'), '## Commit Guidelines\nWrite commit messages in English.\n');
+    fs.writeFileSync(path.join(repoPath, 'file.ts'), 'export const value = 1;\n');
+
+    const customCommitRules = '格式：`【<type>】<subject>`\n使用简体中文，仅单行。禁止溯源标记。';
+    const saved = await handleToolCall(store, 'app_update_prefs', { customCommitRules: `  ${customCommitRules}\n` }, opts);
+    expect(saved.isError).toBeUndefined();
+    expect(new PluginStore(store.dataDir).getPrefs().customCommitRules).toBe(customCommitRules);
+    const panel = await call('app_refresh_state');
+    expect(panel.structuredContent?.commitRules).toMatchObject({ source: 'global', previewExcerpt: customCommitRules });
+    const otherRepo = makeTempDir();
+    await runGit(otherRepo, ['init', '-b', 'main']);
+    fs.writeFileSync(path.join(otherRepo, 'AGENTS.md'), '## Commit Guidelines\nUse Conventional Commits.\n');
+    const otherPanel = await call('app_refresh_state', { repoPath: otherRepo });
+    expect(otherPanel.structuredContent?.commitRules).toMatchObject({ source: 'global', previewExcerpt: customCommitRules });
+    const context = await call('git_commit_context', { files: ['file.ts'] });
+    const activeRules = context.structuredContent?.commitRules as CommitRuleInfo;
+    expect(activeRules.rawExcerpt).toBe(customCommitRules);
+    const prompt = buildCommitPrompt({ repoRoot: repoPath, branch: 'main', files: ['file.ts'], commitRules: activeRules, diff: '' });
+    expect(prompt).toContain(customCommitRules);
+    expect(prompt).not.toMatch(/Write commit messages in English|2~4 条/);
+    const draft = await call('app_generate_fast_draft', { files: ['file.ts'] });
+    expect(draft.structuredContent?.draft).toMatchObject({ message: '【feat】新增 file.ts' });
+    const commit = await call('git_commit', {
+      files: ['file.ts'], sessionId: 'test-conversation', message: '【feat】新增 file.ts', includeSessionTrailer: true,
+    });
+    expect(commit.isError).toBeUndefined();
+    const { stdout } = await runGit(repoPath, ['log', '-1', '--format=%B']);
+    expect(stdout.trim()).toBe('【feat】新增 file.ts');
+
+    const project = await call('app_update_prefs', { commitRuleSource: 'project' });
+    expect(project.structuredContent?.commitRules).toMatchObject({
+      source: 'project',
+      language: 'en',
+      parsedFormat: { template: '[<ticket>] <type>: <subject>' },
+    });
+    const projectDraft = await call('app_generate_fast_draft', { files: ['AGENTS.md'] });
+    expect(projectDraft.structuredContent?.draft).toMatchObject({ message: expect.stringMatching(/^\[TICKET\]/) });
+
+    const defaults = await call('app_update_prefs', { commitRuleSource: 'default' });
+    expect(defaults.structuredContent?.commitRules).toMatchObject({
+      source: 'default', sourceFiles: [], rawExcerpt: expect.stringContaining('Conventional Commits'),
+    });
+    const defaultDraft = await call('app_generate_fast_draft', { files: ['AGENTS.md'] });
+    expect(defaultDraft.structuredContent?.draft).toMatchObject({ message: expect.stringMatching(/^docs(?:\([^)]+\))?: /) });
+    expect(new PluginStore(store.dataDir).getPrefs()).toMatchObject({ commitRuleSource: 'default', customCommitRules });
+
+    const blank = await call('app_update_prefs', { commitRuleSource: 'global', customCommitRules: '  \n' });
+    expect(blank.isError).toBe(true);
+    expect(store.getPrefs().commitRuleSource).toBe('default');
+    const global = await call('app_update_prefs', { commitRuleSource: 'global' });
+    expect(global.structuredContent?.commitRules).toMatchObject({ source: 'global', previewExcerpt: customCommitRules });
   });
 
   it('detects English commit rules and generates rule-based draft', () => {
@@ -228,6 +326,7 @@ describe('commit-rules discovery & drafting', () => {
     expect(rules.sourceFiles).toContain('CLAUDE.md');
     expect(rules.sourceFiles).toContain('.cursor/rules/commit.mdc');
     expect(rules.sourceFiles).toContain('git:commit.template');
+    expect(rules.previewExcerpt).toContain('### [git:commit.template]\n[<ticket>] <type>: <subject>');
     expect(rules.language).toBe('en');
     expect(rules.parsedFormat?.lowercaseSubject).toBe(true);
     expect(rules.parsedFormat?.template).toBe('[<ticket>] <type>: <subject>');

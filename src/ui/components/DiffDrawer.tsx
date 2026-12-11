@@ -1,4 +1,5 @@
 import React from 'react';
+import { DiffBody } from './DiffBody';
 
 export interface DiffDrawerProps {
   title: string;
@@ -11,23 +12,6 @@ export interface DiffDrawerProps {
   onClose: () => void;
 }
 
-function lineClass(line: string): string {
-  if (
-    line.startsWith('+++') ||
-    line.startsWith('---') ||
-    line.startsWith('diff ') ||
-    line.startsWith('index ') ||
-    line.startsWith('new file') ||
-    line.startsWith('deleted file')
-  ) {
-    return 'diff-line meta';
-  }
-  if (line.startsWith('@@')) return 'diff-line hunk';
-  if (line.startsWith('+')) return 'diff-line add';
-  if (line.startsWith('-')) return 'diff-line del';
-  return 'diff-line';
-}
-
 export function DiffDrawer({
   title,
   diffText,
@@ -38,8 +22,6 @@ export function DiffDrawer({
   onOpenFile,
   onClose,
 }: DiffDrawerProps) {
-  const lines = diffText.split(/\r?\n/);
-
   return (
     <div className="diff-overlay" onClick={onClose}>
       <div className="diff-panel" onClick={(e) => e.stopPropagation()}>
@@ -67,17 +49,7 @@ export function DiffDrawer({
             </button>
           </div>
         </div>
-        <pre className="diff-content">
-          {loading ? (
-            <div style={{ padding: '16px 12px', color: 'var(--text-secondary)' }}>正在加载 Diff…</div>
-          ) : (
-            lines.map((line, i) => (
-              <div key={i} className={lineClass(line)}>
-                {line || ' '}
-              </div>
-            ))
-          )}
-        </pre>
+        <DiffBody diffText={diffText} loading={loading} />
       </div>
     </div>
   );

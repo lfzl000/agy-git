@@ -1,120 +1,52 @@
-import React, { useState } from 'react';
+import React from 'react';
 import type { GitRepoSummary } from '../../shared/types';
+import { Icon } from './Icon';
 
 export interface HeaderProps {
   repo: GitRepoSummary | null;
-  recentRepos: string[];
-  pinnedRepo: boolean;
   busy: boolean;
-  onSelectRepo: (repoPath: string) => void;
   onRefresh: () => void;
   onSync: (action: 'fetch' | 'pull' | 'push', setUpstream?: boolean) => void;
 }
 
-export function Header({
-  repo,
-  recentRepos,
-  pinnedRepo,
-  busy,
-  onSelectRepo,
-  onRefresh,
-  onSync,
-}: HeaderProps) {
-  const [showPathInput, setShowPathInput] = useState(false);
-  const [customPath, setCustomPath] = useState('');
-
-  const handleSubmitPath = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!customPath.trim()) return;
-    onSelectRepo(customPath.trim());
-    setShowPathInput(false);
-    setCustomPath('');
-  };
-
+/**
+ * The panel's top bar: which repository is being shown, and the remote actions.
+ *
+ * There is deliberately **no repository picker** here. The panel follows the
+ * workspace the current session is actually working in — that is what the
+ * plugin is for — and a dropdown of "recent repos" invited the wrong answer:
+ * it let a stale entry from another project become the panel's subject, which
+ * then read as "this panel is showing someone else's repo". Automatic
+ * detection is the only supported behaviour, so the UI never offers to miss.
+ *
+ * The branch pill is read-only for the same reason: it reports the followed
+ * branch, and branch switching lives in the overview, where it is a deliberate
+ * act with its own confirmation.
+ */
+export function Header({ repo, busy, onRefresh, onSync }: HeaderProps) {
   return (
     <header className="header">
-      <div className="header-row">
-        <div className="repo-select-wrap">
-          <select
-            className="repo-select"
-            value={repo?.repoRoot ?? ''}
-            disabled={busy}
-            title={
-              pinnedRepo
-                ? `已手动固定仓库：${repo?.repoRoot ?? ''}（可选“自动跟随”恢复动态切换）`
-                : `自动跟随当前项目：${repo?.repoRoot ?? ''}`
-            }
-            onChange={(e) => {
-              if (e.target.value) onSelectRepo(e.target.value);
-            }}
-          >
-            {!repo && <option value="">选择 Git 仓库...</option>}
-            <option value="__auto__">↻ 自动跟随当前活跃项目</option>
-            {recentRepos.map((p) => {
-              const parts = p.split('/');
-              const label = parts[parts.length - 1] || p;
-              return (
-                <option key={p} value={p} title={p}>
-                  {label} — {p}
-                </option>
-              );
-            })}
-          </select>
+      <div className="header-row header-row--sync">
+        <div
+          className="repo-identity"
+          title={
+            repo
+              ? `自动跟随当前会话的工作区：${repo.repoRoot}`
+              : '正在定位当前会话的 Git 工作区…'
+          }
+        >
+          <Icon name="folder" className="icon--inline repo-identity__icon" />
+          <span className="repo-identity__name">{repo?.repoName ?? '正在识别工作区…'}</span>
+          {repo && <span className="repo-identity__path">{repo.repoRoot}</span>}
         </div>
 
-        <div className="icon-actions">
-          {pinnedRepo && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              title="取消固定，恢复自动跟随当前活跃项目"
-              disabled={busy}
-              onClick={() => onSelectRepo('__auto__')}
-            >
-              自动
-            </button>
-          )}
-          <button
-            type="button"
-            className="btn btn-sm"
-            title="手动输入仓库路径"
-            disabled={busy}
-            onClick={() => setShowPathInput((v) => !v)}
+        {repo && (
+          <div
+            className="branch-pill"
+            title={repo.upstream ? `上游：${repo.upstream}` : '未关联远程上游'}
           >
-            路径
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm"
-            title="刷新仓库与会话状态"
-            disabled={busy}
-            onClick={onRefresh}
-          >
-            ↻ 刷新
-          </button>
-        </div>
-      </div>
-
-      {showPathInput && (
-        <form className="inline-form" onSubmit={handleSubmitPath}>
-          <input
-            type="text"
-            className="text-input"
-            placeholder="输入本地 Git 仓库绝对路径..."
-            value={customPath}
-            onChange={(e) => setCustomPath(e.target.value)}
-            disabled={busy}
-          />
-          <button type="submit" className="btn btn-sm btn-primary" disabled={!customPath.trim() || busy}>
-            切换
-          </button>
-        </form>
-      )}
-
-      {repo && (
-        <div className="header-row">
-          <div className="branch-pill" title={repo.upstream ? `上游：${repo.upstream}` : '未关联远程上游'}>
-            <span>⎇ {repo.branch}</span>
+            <Icon name="branch" className="icon--inline" />
+            <span className="branch-pill__name">{repo.branch}</span>
             {(repo.ahead > 0 || repo.behind > 0) && (
               <span className="sync-counts">
                 {repo.ahead > 0 ? `↑${repo.ahead}` : ''}
@@ -122,37 +54,65 @@ export function Header({
               </span>
             )}
           </div>
+        )}
 
-          <div className="icon-actions">
+        <div className="header-actions">
+          <button
+            type="button"
+            className="tool-btn"
+            title="重新识别并刷新仓库状态"
+            aria-label="重新识别并刷新仓库状态"
+            disabled={busy}
+            onClick={onRefresh}
+          >
+            <Icon name="refresh" />
+          </button>
+
+          {/* Fetch / pull / push are the three remote actions a user reaches
+              for constantly, and they used to be 11px `btn-xs` chips next to a
+              mono branch pill — small enough to miss entirely. They are now a
+              segmented control, each with an icon and a label, sized like a
+              primary control rather than like a tag. */}
+          <div className="sync-group" role="group" aria-label="远程同步">
             <button
               type="button"
-              className="btn btn-xs"
-              disabled={busy}
+              className="sync-btn"
+              disabled={!repo || busy}
+              title="获取远端所有分支的最新提交，不改动工作区"
               onClick={() => onSync('fetch')}
             >
-              Fetch
+              <Icon name="arrow-down" className="icon--button" />
+              <span>获取</span>
             </button>
             <button
               type="button"
-              className="btn btn-xs"
-              disabled={busy || !repo.upstream}
-              title={repo.upstream ? `从 ${repo.upstream} 拉取` : '当前分支未关联远程上游'}
+              className="sync-btn"
+              disabled={!repo || busy || !repo.upstream}
+              title={
+                repo?.upstream
+                  ? `从 ${repo.upstream} 拉取并合并到当前分支`
+                  : '当前分支未关联远程上游，先「推送并关联」'
+              }
               onClick={() => onSync('pull')}
             >
-              Pull
+              <Icon name="arrow-down" className="icon--button sync-btn__icon--merge" />
+              <span>拉取</span>
             </button>
             <button
               type="button"
-              className="btn btn-xs"
-              disabled={busy || repo.isInitialCommit}
-              title={repo.upstream ? `推送到 ${repo.upstream}` : '推送并设置 origin 上游'}
-              onClick={() => onSync('push', !repo.upstream)}
+              className="sync-btn sync-btn--primary"
+              disabled={!repo || busy || repo.isInitialCommit}
+              title={
+                repo?.upstream ? `推送到 ${repo.upstream}` : '推送并设置 origin 上游'
+              }
+              onClick={() => onSync('push', !repo?.upstream)}
             >
-              {repo.upstream ? 'Push' : 'Push -u'}
+              <Icon name="arrow-up" className="icon--button" />
+              <span>{repo?.upstream ? '推送' : '推送并关联'}</span>
             </button>
           </div>
         </div>
-      )}
+      </div>
     </header>
   );
 }

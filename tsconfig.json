@@ -3,8 +3,12 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2023"],
-    "types": ["node"],
+    "lib": [
+      "ES2023"
+    ],
+    "types": [
+      "node"
+    ],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,
@@ -17,7 +21,6 @@
     "src/shared/**/*.ts",
     "src/server/**/*.ts",
     "src/hook/**/*.ts",
-    "tests/**/*.ts",
     "scripts/**/*.d.mts"
   ]
 }

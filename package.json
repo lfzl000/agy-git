@@ -9,10 +9,12 @@
     "build:hook": "esbuild src/hook/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/hook.mjs",
     "build:ui": "vite build",
     "build": "npm run build:server && npm run build:hook && npm run build:ui",
-    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.ui.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.ui.json && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
     "check:styles": "node scripts/check-style-classes.mjs",
-    "install:local": "node scripts/install-local.mjs"
+    "install:local": "node scripts/install-local.mjs",
+    "restart:server": "node scripts/restart-server.mjs",
+    "dev:reload": "npm run build && node scripts/restart-server.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.0.0",

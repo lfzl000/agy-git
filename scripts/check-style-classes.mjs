@@ -31,6 +31,9 @@ export const IGNORED_CLASSES = new Set([
   'info',
   'success',
   'error',
+  // Toggled on <body> by SplitHandle during a drag (`classList.add`), so it has
+  // no className literal anywhere by construction.
+  'splitting',
 ]);
 
 /**
@@ -56,10 +59,23 @@ export function collectCssClasses(css) {
   return classes;
 }
 
-/** Class tokens are CSS identifiers; anything else in a literal is prose. */
-function addTokens(target, text) {
+/** A class stem a template literal completes at runtime: `workspace--${mode}`
+ *  yields `workspace--`, and the real class is `workspace--wide` / `--narrow`.
+ *  Matched by prefix, never required to exist as a class of its own. */
+function isDynamicStem(token) {
+  return /--$|-_$|--_$|-$/.test(token);
+}
+
+/** Class tokens are CSS identifiers; anything else in a literal is prose.
+ *  Dynamic stems are collected into `stems` instead of `target`. */
+function addTokens(target, text, stems = new Set()) {
   for (const token of text.split(/\s+/)) {
-    if (/^[a-zA-Z][\w-]*$/.test(token)) target.add(token);
+    if (!/^[a-zA-Z][\w-]*$/.test(token)) continue;
+    // A stem is only a stem when an interpolation follows it; at the end of the
+    // literal it may be a real class (`...--wide`), which the caller handles by
+    // adding the token as written as well.
+    if (isDynamicStem(token)) stems.add(token);
+    else target.add(token);
   }
 }
 
@@ -211,11 +227,12 @@ function conditionalValueLiterals(expression) {
  * and a helper call (`className={statusClass(...)}`) whose return values are
  * read from its definition.
  */
-export function collectUsedClasses(sources) {
+export function collectUsedClasses(sources, helperSources = sources) {
   const classes = new Set();
+  const stems = new Set();
   for (const source of sources) {
     for (const match of source.matchAll(/className\s*=\s*"([^"]*)"/g)) {
-      addTokens(classes, match[1]);
+      addTokens(classes, match[1], stems);
     }
 
     const templated = /className\s*=\s*\{/g;
@@ -229,26 +246,38 @@ export function collectUsedClasses(sources) {
       // `className={\`tab-btn ${cond ? 'active' : ''}\`}`
       if (expression.startsWith('`')) {
         const { segments, expressions } = splitTemplateLiteral(expression, 0);
-        for (const segment of segments) addTokens(classes, segment);
+        for (const segment of segments) addTokens(classes, segment, stems);
         for (const inner of expressions) {
-          for (const literal of conditionalValueLiterals(inner)) addTokens(classes, literal);
+          for (const literal of conditionalValueLiterals(inner)) addTokens(classes, literal, stems);
         }
         continue;
       }
 
       // `className={cond ? 'a' : 'b'}`
-      for (const literal of conditionalValueLiterals(expression)) addTokens(classes, literal);
+      for (const literal of conditionalValueLiterals(expression)) addTokens(classes, literal, stems);
 
-      // `className={helper(x)}` — the classes live in the helper's returns.
+      // `className={helper(x)}` — the classes live in the helper's returns,
+      // which may be in a sibling `.ts` module rather than this component.
       const helperCall = /^([a-zA-Z_$][\w$]*)\s*\(/.exec(expression);
       if (helperCall) {
-        for (const name of helperReturnClasses(source, helperCall[1])) classes.add(name);
+        for (const candidate of helperSources) {
+          for (const name of helperReturnClasses(candidate, helperCall[1])) classes.add(name);
+        }
       }
     }
   }
-  return classes;
+  return { classes, stems };
 }
 
+/**
+ * Component sources (`.tsx`).
+ *
+ * These are the files a className can appear in. Class-name *helpers* may live
+ * in a plain `.ts` module next to them, which is collected separately: reading
+ * `.ts` output as if it were JSX would only add noise, but skipping it entirely
+ * would make a helper's returned classes look unrendered (and the gate would
+ * demand their CSS be deleted).
+ */
 export function readUiSources(repoRoot) {
   const uiRoot = path.join(repoRoot, 'src', 'ui');
   const files = [];
@@ -263,23 +292,51 @@ export function readUiSources(repoRoot) {
   return files.map((file) => ({ file, text: fs.readFileSync(file, 'utf8') }));
 }
 
+/** Every `.ts`/`.tsx`/`.mts` module under `src/ui`, for helper lookups. */
+function readHelperSources(repoRoot) {
+  const uiRoot = path.join(repoRoot, 'src', 'ui');
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(uiRoot);
+  return files.map((file) => fs.readFileSync(file, 'utf8'));
+}
+
 /** Returns `{ missingInCss, unusedInCss, cssCount, usedCount }`. */
 export function findClassDrift(repoRoot) {
   const css = fs.readFileSync(path.join(repoRoot, 'src', 'ui', 'styles.css'), 'utf8');
   const cssClasses = collectCssClasses(css);
   const sources = readUiSources(repoRoot);
-  const usedClasses = collectUsedClasses(sources.map((source) => source.text));
+  const helperSources = readHelperSources(repoRoot);
+  const { classes: usedClasses, stems } = collectUsedClasses(
+    sources.map((source) => source.text),
+    helperSources,
+  );
+
+  // `workspace--${mode}` renders `workspace--wide` or `workspace--narrow`, so a
+  // stem covers every selector it prefixes and needs no rule of its own. A stem
+  // that expands to nothing is still reported: its interpolation never produced
+  // a class, which is exactly the drift this gate exists to catch.
+  const coveredByStem = (name) => [...stems].some((stem) => name.startsWith(stem));
+  const stemHasExpansion = (stem) => [...cssClasses].some((name) => name.startsWith(stem));
 
   const missingInCss = [...usedClasses]
     .filter((name) => !cssClasses.has(name) && !IGNORED_CLASSES.has(name))
+    .filter((name) => !(isDynamicStem(name) && stemHasExpansion(name)))
     .sort();
   const unusedInCss = [...cssClasses]
-    .filter((name) => !usedClasses.has(name) && !IGNORED_CLASSES.has(name))
+    .filter((name) => !usedClasses.has(name) && !coveredByStem(name) && !IGNORED_CLASSES.has(name))
     .sort();
 
   return {
     cssClasses,
     usedClasses,
+    stems,
     missingInCss,
     unusedInCss,
     cssCount: cssClasses.size,
