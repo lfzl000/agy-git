@@ -17,7 +17,11 @@ export interface CommitBoxProps {
   onAiGenerate: () => void;
   onClear?: () => void;
   onCommit: () => void;
+  /** `true` folds the changes into the previous commit instead of adding one. */
+  onAmendCommit?: () => void;
   canCommit: boolean;
+  /** Amend needs a HEAD to rewrite; an unborn branch has nothing to amend. */
+  canAmend: boolean;
 }
 
 export function CommitBox({
@@ -36,7 +40,9 @@ export function CommitBox({
   onAiGenerate,
   onClear,
   onCommit,
+  onAmendCommit,
   canCommit,
+  canAmend,
 }: CommitBoxProps) {
   const [showRules, setShowRules] = useState(false);
   const firstLineLen = (message.split(/\r?\n/)[0] ?? '').length;
@@ -134,6 +140,24 @@ export function CommitBox({
           />
           <span>附带 Session Trailer</span>
         </label>
+
+        {onAmendCommit && (
+          <button
+            type="button"
+            className="btn btn-xs"
+            disabled={busy || aiGenerating || !canCommit || !canAmend || isMessageEmpty}
+            title={
+              !canAmend
+                ? '当前分支还没有任何提交，无法 Amend'
+                : isMessageEmpty
+                  ? 'Amend 需要填写新的提交信息（会替换上一次提交的信息）'
+                  : '把当前提交框的内容并入上一次提交（git commit --amend）'
+            }
+            onClick={onAmendCommit}
+          >
+            Amend 上次提交
+          </button>
+        )}
 
         <div className="commit-secondary-actions">
           <button

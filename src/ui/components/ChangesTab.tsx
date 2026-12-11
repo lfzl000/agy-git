@@ -245,6 +245,7 @@ export function ChangesTab({
                             onDiscardFile(f.path);
                           }}
                           disabled={busy}
+                          title="只丢弃工作区这一侧的改动，暂存区的快照保留"
                         >
                           确认
                         </button>
@@ -262,7 +263,11 @@ export function ChangesTab({
                         className="btn btn-xs btn-danger"
                         onClick={() => setConfirmDiscard(f.path)}
                         disabled={busy}
-                        title="放弃修改"
+                        title={
+                          f.staged
+                            ? '放弃工作区修改（暂存区那份保留）'
+                            : '放弃工作区修改（未跟踪文件会被删除）'
+                        }
                       >
                         ↩
                       </button>

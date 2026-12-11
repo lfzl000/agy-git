@@ -11,11 +11,18 @@ import type {
 
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 const DEFAULT_DIFF_MAX_BYTES = 120 * 1024;
+/** Local plumbing (status/diff/log) is fast; a minute means git is stuck. */
+const GIT_LOCAL_TIMEOUT_MS = 60_000;
+/** Network commands legitimately take longer, but must still be bounded. */
+const GIT_NETWORK_TIMEOUT_MS = 5 * 60_000;
 const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 export interface GitExecOptions {
   input?: string;
   maxBuffer?: number;
+  /** Hard wall-clock limit. A hung network command (push without a terminal
+   *  prompt still waits on DNS/TCP) would otherwise block the MCP call forever. */
+  timeoutMs?: number;
 }
 
 export interface GitExecResult {
@@ -88,6 +95,7 @@ export async function runGit(
 ): Promise<GitExecResult> {
   const fullArgs = ['-c', 'core.quotepath=false', ...args];
   const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
+  const timeoutMs = opts.timeoutMs ?? GIT_LOCAL_TIMEOUT_MS;
 
   return new Promise((resolve, reject) => {
     const child = spawn('git', fullArgs, {
@@ -104,12 +112,30 @@ export async function runGit(
     const stderrChunks: Buffer[] = [];
     let totalBytes = 0;
     let settled = false;
+    let timer: NodeJS.Timeout | null = null;
 
     const fail = (message: string) => {
       if (settled) return;
       settled = true;
+      if (timer !== null) clearTimeout(timer);
       reject(new Error(`git ${args[0] ?? ''} 失败: ${message}`));
     };
+
+    const finish = (result: GitExecResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve(result);
+    };
+
+    // Kill the child on timeout; `close` then reports a non-zero exit, but the
+    // promise is already settled with the timeout message so the caller sees
+    // the real reason instead of a bare exit code.
+    timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      fail(`超时（${Math.round(timeoutMs / 1000)} 秒）`);
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
 
     child.stdout.on('data', (chunk: Buffer) => {
       totalBytes += chunk.length;
@@ -137,11 +163,10 @@ export async function runGit(
 
     child.on('close', (code) => {
       if (settled) return;
-      settled = true;
       const stdout = Buffer.concat(stdoutChunks).toString('utf8');
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       if (code === 0) {
-        resolve({ stdout, stderr });
+        finish({ stdout, stderr });
       } else {
         const detail = (stderr || stdout || `exit code ${code}`).trim();
         reject(new Error(`git ${args[0] ?? ''} 失败: ${detail}`));
@@ -478,54 +503,142 @@ export async function unstageAll(repoRoot: string): Promise<void> {
   }
 }
 
-export async function discardFiles(repoRoot: string, files: string[]): Promise<void> {
+/**
+ * Which side of the index a discard is allowed to touch.
+ *
+ * A file can hold two independent edits: the staged snapshot (`git add`) and
+ * the worktree change on top of it. Restoring from `HEAD` throws away both, so
+ * the default side is the worktree only, restored from the index; the caller
+ * opts in to dropping staged content.
+ */
+export type DiscardSide = 'worktree' | 'all';
+
+/**
+ * Refuse to delete an untracked entry that is itself a Git repository.
+ *
+ * `git status -uall` reports a nested untracked repository as a single
+ * directory entry (`vendor/lib/`), so discarding it means `rm -rf` on work that
+ * Git never tracked — the commits inside are unrecoverable from this
+ * repository. This mirrors the reference panel's `nested-repo` refusal.
+ */
+function assertNotNestedRepository(repoRoot: string, relPath: string): void {
+  const { absPath } = assertPathInsideRepo(repoRoot, relPath);
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(absPath);
+  } catch {
+    return;
+  }
+  if (!stat.isDirectory()) return;
+  if (fs.existsSync(path.join(absPath, '.git'))) {
+    throw new Error(
+      `${relPath} 是一个未跟踪的嵌套 Git 仓库，放弃改动会删除仓库内的所有提交。请先把它移出工作区，或手动处理。`,
+    );
+  }
+}
+
+/** `git status` appends a trailing slash to directory entries; the rest of the
+ *  module keys files by their stripped relative path. */
+function normalizeEntryKey(relPath: string): string {
+  return relPath.replace(/\/+$/, '');
+}
+
+/** Restore one path's worktree content from the index (staged content or HEAD
+ *  for unchanged files), leaving the index alone. */
+async function restoreWorktreeFromIndex(repoRoot: string, relPath: string): Promise<void> {
+  try {
+    await runGit(repoRoot, ['restore', '--worktree', '--', relPath]);
+  } catch {
+    // `git restore` needs git >= 2.23; `checkout --` is the older spelling and
+    // reads the same source (the index).
+    await runGit(repoRoot, ['checkout', '--', relPath]);
+  }
+}
+
+export async function discardFiles(
+  repoRoot: string,
+  files: string[],
+  opts: { side?: DiscardSide } = {},
+): Promise<void> {
+  const side: DiscardSide = opts.side ?? 'worktree';
   const valid = validateFileList(repoRoot, files);
   if (valid.length === 0) return;
 
   const status = await getRepoStatus(repoRoot);
-  const entryMap = new Map(status.files.map((f) => [f.path, f]));
+  const entryMap = new Map(status.files.map((f) => [normalizeEntryKey(f.path), f]));
   const hasHead = await hasHeadCommit(repoRoot);
 
-  const untrackedOrNew: string[] = [];
-  const trackedRestore: string[] = [];
+  /** Entries whose worktree copy is deleted outright (untracked, or the `all`
+   *  side of a path that does not exist in HEAD). */
+  const toDelete: string[] = [];
+  /** Entries whose worktree copy is restored from the index. */
+  const toRestoreFromIndex: string[] = [];
+  /** Entries restored from HEAD, dropping the staged snapshot too. */
+  const toRestoreFromHead: string[] = [];
+  /** Entries that must be removed from the index before the file is deleted. */
+  const toUnstage: string[] = [];
 
-  for (const relPath of valid) {
-    const entry = entryMap.get(relPath);
+  for (const rawPath of valid) {
+    const entry = entryMap.get(normalizeEntryKey(rawPath));
     if (!entry) continue;
 
+    // The worktree side has nothing to drop for a staged-only entry, and
+    // restoring it would silently unstage it.
+    if (side === 'worktree' && entry.staged && !entry.unstaged && !entry.untracked) continue;
+
     if (entry.untracked) {
-      untrackedOrNew.push(relPath);
+      toDelete.push(entry.path);
       continue;
     }
 
-    if (entry.indexStatus === 'A' || !hasHead) {
-      untrackedOrNew.push(relPath);
-      continue;
-    }
+    const newInIndex = entry.indexStatus === 'A' || !hasHead;
 
     if (entry.origPath) {
-      // Handle renamed/copied files cleanly.
-      await runGit(repoRoot, ['reset', '-q', 'HEAD', '--', entry.origPath, relPath]);
-      await runGit(repoRoot, ['checkout', 'HEAD', '--', entry.origPath]);
-      const { absPath } = assertPathInsideRepo(repoRoot, relPath);
-      fs.rmSync(absPath, { recursive: true, force: true });
+      // Renames move between two paths; both sides must end up consistent.
+      if (side === 'all') {
+        await runGit(repoRoot, ['reset', '-q', 'HEAD', '--', entry.origPath, entry.path]);
+        await runGit(repoRoot, ['checkout', 'HEAD', '--', entry.origPath]);
+        toDelete.push(entry.path);
+      } else {
+        await restoreWorktreeFromIndex(repoRoot, entry.path);
+        await restoreWorktreeFromIndex(repoRoot, entry.origPath);
+      }
       continue;
     }
 
-    trackedRestore.push(relPath);
-  }
-
-  if (untrackedOrNew.length > 0) {
-    // Unstage newly added entries first if any.
-    await runGit(repoRoot, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...untrackedOrNew]);
-    for (const relPath of untrackedOrNew) {
-      const { absPath } = assertPathInsideRepo(repoRoot, relPath);
-      fs.rmSync(absPath, { recursive: true, force: true });
+    if (side === 'all') {
+      if (newInIndex) {
+        toUnstage.push(entry.path);
+        toDelete.push(entry.path);
+      } else {
+        toRestoreFromHead.push(entry.path);
+      }
+      continue;
     }
+
+    // Worktree side always restores from the index: for a tracked file that
+    // is the staged snapshot (or HEAD when nothing is staged), and for a path
+    // new in the index HEAD has no blob to offer.
+    toRestoreFromIndex.push(entry.path);
   }
 
-  if (trackedRestore.length > 0) {
-    await runGit(repoRoot, ['checkout', 'HEAD', '--', ...trackedRestore]);
+  // Refuse before any deletion, so a batch is all-or-nothing.
+  for (const relPath of [...toDelete, ...toUnstage]) {
+    assertNotNestedRepository(repoRoot, relPath);
+  }
+
+  if (toUnstage.length > 0) {
+    await runGit(repoRoot, ['rm', '--cached', '-r', '-q', '--ignore-unmatch', '--', ...toUnstage]);
+  }
+  for (const relPath of toDelete) {
+    const { absPath } = assertPathInsideRepo(repoRoot, relPath);
+    fs.rmSync(absPath, { recursive: true, force: true });
+  }
+  for (const relPath of toRestoreFromIndex) {
+    await restoreWorktreeFromIndex(repoRoot, relPath);
+  }
+  if (toRestoreFromHead.length > 0) {
+    await runGit(repoRoot, ['checkout', 'HEAD', '--', ...toRestoreFromHead]);
   }
 }
 
@@ -715,8 +828,7 @@ export async function listStashes(repoRoot: string): Promise<StashEntry[]> {
   const { stdout } = await runGit(repoRoot, [
     'stash',
     'list',
-    '--date=relative',
-    '--format=%gd%x1f%gs%x1f%cd',
+    '--format=%gd%x1f%gs%x1f%cI',
   ]);
 
   const entries: StashEntry[] = [];
@@ -769,8 +881,7 @@ export async function getLog(repoRoot: string, limit = 25): Promise<CommitLogEnt
     'log',
     `-n`,
     String(bounded),
-    '--date=relative',
-    '--format=%H%x1f%h%x1f%an%x1f%cd%x1f%s%x1f%b%x1e',
+    '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s%x1f%b%x1e',
   ]);
 
   const entries: CommitLogEntry[] = [];
@@ -805,21 +916,102 @@ export async function getCommitDetail(
 }
 
 export async function fetchRemote(repoRoot: string): Promise<string> {
-  const { stdout, stderr } = await runGit(repoRoot, ['fetch', '--all', '--prune']);
+  const { stdout, stderr } = await runGit(repoRoot, ['fetch', '--all', '--prune'], {
+    timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+  });
   return (stdout || stderr || 'Fetch 完成').trim();
 }
 
+/** `MERGE_HEAD` exists exactly while a merge is in progress. */
+async function mergeInProgress(repoRoot: string): Promise<boolean> {
+  try {
+    const { stdout } = await runGit(repoRoot, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD']);
+    return Boolean(stdout.trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pull, leaving no half-finished merge behind.
+ *
+ * Plain `git pull` on diverged history merges, and a conflict leaves the
+ * worktree in `UU` with `MERGE_HEAD` written. The panel has no conflict
+ * resolver and its only recovery would be a terminal, so a conflicted pull is
+ * aborted and reported as a failure: the user gets an unchanged worktree and a
+ * message that says why, instead of a repository parked mid-merge.
+ */
 export async function pullRemote(repoRoot: string): Promise<string> {
-  const { stdout, stderr } = await runGit(repoRoot, ['pull']);
-  return (stdout || stderr || 'Pull 完成').trim();
+  // Remember whether we started the merge, so a repository that was already
+  // mid-merge is never aborted on someone else's behalf.
+  const wasMerging = await mergeInProgress(repoRoot);
+  try {
+    const { stdout, stderr } = await runGit(repoRoot, ['pull'], {
+      timeoutMs: GIT_NETWORK_TIMEOUT_MS,
+    });
+    return (stdout || stderr || 'Pull 完成').trim();
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (wasMerging || !(await mergeInProgress(repoRoot))) throw err;
+
+    try {
+      await runGit(repoRoot, ['merge', '--abort']);
+    } catch (abortErr) {
+      const detail = abortErr instanceof Error ? abortErr.message : String(abortErr);
+      throw new Error(
+        `${message}\n\n拉取产生冲突，且自动取消合并失败（${detail}）。仓库仍处于合并中，请手动执行 git merge --abort。`,
+      );
+    }
+    throw new Error(
+      `${message}\n\n拉取产生冲突，已自动取消这次合并，工作区未改动。` +
+        `请先手动处理本地改动，或改用 fetch + 手动合并。`,
+    );
+  }
+}
+
+/**
+ * The remote a branch pushes to: its configured upstream's remote when one
+ * exists, else `origin`, else the first configured remote.
+ *
+ * The panel used to hardcode `origin`, so a repository whose remote is named
+ * anything else failed at the last step of a first push.
+ */
+export async function resolvePushRemote(repoRoot: string, branch: string): Promise<string | null> {
+  try {
+    const { stdout } = await runGit(repoRoot, [
+      'for-each-ref',
+      '--format=%(upstream:remotename)',
+      `refs/heads/${branch}`,
+    ]);
+    const configured = stdout.trim();
+    if (configured) return configured;
+  } catch {
+    // Fall through to the remote list.
+  }
+
+  try {
+    const { stdout } = await runGit(repoRoot, ['remote']);
+    const remotes = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (remotes.includes('origin')) return 'origin';
+    return remotes[0] ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function pushRemote(repoRoot: string, setUpstream = false): Promise<string> {
+  const status = await getRepoStatus(repoRoot);
   const args = ['push'];
   if (setUpstream) {
-    const status = await getRepoStatus(repoRoot);
-    args.push('-u', 'origin', status.branch);
+    const remote = await resolvePushRemote(repoRoot, status.branch);
+    if (!remote) {
+      throw new Error('当前仓库没有配置任何远端，无法推送。请先执行 git remote add。');
+    }
+    args.push('-u', remote, status.branch);
   }
-  const { stdout, stderr } = await runGit(repoRoot, args);
+  const { stdout, stderr } = await runGit(repoRoot, args, { timeoutMs: GIT_NETWORK_TIMEOUT_MS });
   return (stdout || stderr || 'Push 完成').trim();
 }

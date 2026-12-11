@@ -353,12 +353,18 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'app_discard_files',
     title: '放弃工作区改动',
-    description: '供 MCP App UI 在用户确认后放弃指定文件的未提交修改。',
+    description:
+      '供 MCP App UI 在用户确认后放弃指定文件的未提交修改。默认只丢弃工作区一侧（默认 side=worktree），暂存区的快照保留；传 side="all" 才连暂存区一起丢弃。',
     inputSchema: {
       type: 'object',
       properties: {
         repoPath: { type: 'string' },
         files: { type: 'array', items: { type: 'string' } },
+        side: {
+          type: 'string',
+          enum: ['worktree', 'all'],
+          description: '可选：worktree 只丢弃工作区改动（默认），all 连同暂存区一起丢弃',
+        },
       },
       required: ['files'],
     },
@@ -1196,11 +1202,20 @@ export async function handleToolCall(
       const files = Array.isArray(rawArgs.files)
         ? rawArgs.files.filter((x): x is string => typeof x === 'string')
         : [];
-      await discardFiles(repoRoot, files);
+      const side = rawArgs.side === 'all' ? 'all' : 'worktree';
+      await discardFiles(repoRoot, files, { side });
       const panelData = await buildPanelData(store, { repoPath: repoRoot });
       return {
-        content: [{ type: 'text', text: `已放弃 ${files.length} 个文件的未提交改动。` }],
-        structuredContent: { panelData },
+        content: [
+          {
+            type: 'text',
+            text:
+              side === 'all'
+                ? `已放弃 ${files.length} 个文件的工作区与暂存区改动。`
+                : `已放弃 ${files.length} 个文件的工作区改动（暂存区快照保留）。`,
+          },
+        ],
+        structuredContent: { panelData, side },
       };
     }
 

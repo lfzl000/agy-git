@@ -48,7 +48,8 @@ npm install
 # 2. 类型检查、构建与测试
 npm run typecheck
 npm run build
-npm test
+npm test          # 含样式/类名契约门禁（tests/style-classes.test.ts）
+npm run check:styles
 
 # 3. 安装到本机 Antigravity 插件目录 (~/.gemini/config/plugins/agy-git)
 npm run install:local
@@ -81,6 +82,23 @@ node scripts/install-local.mjs --copy
 - **绝不使用 `PreToolUse`**：避免干预 Antigravity 原生工具权限弹窗；Hook 仅使用只读监听事件并始终 fail-open 输出 `{}`。
 - **防命令注入与路径穿越**：所有 `git` 命令均使用 `execFile` 数组传参 + `--` 分隔符；所有文件操作均做 `realpath` 边界校验，禁止越界或操作 `.git/` 内部文件。
 - **UTF-8 中文路径支持**：统一附加 `-c core.quotepath=false` 与 `LC_ALL=C`，正确解析中文路径且不受系统语言环境影响。
+- **命令有界**：所有 `git` 调用带超时（本地 60 秒、网络 5 分钟）与输出上限，卡住的子进程不会永久吊住 MCP 调用。
+- **pull 不留下半合并**：拉取产生冲突时自动 `merge --abort` 并把失败原因报给界面，不会把仓库留在 `MERGE_HEAD` 状态；拉取前就已经存在的合并不会被面板中止。
+- **放弃改动按侧进行**：默认只丢弃工作区一侧（从索引恢复），暂存区快照保留；要连暂存区一起丢需显式传 `side: "all"`。
+- **拒绝删除嵌套仓库**：未跟踪条目本身是 Git 仓库时整批拒绝，避免 `rm -rf` 掉无法从本仓库恢复的提交。
+- **推送远端不写死**：`push -u` 使用分支已配置的上游远端，其次 `origin`，再退到唯一远端；没有任何远端时直接报错。
+
+## 面板状态提示
+
+面板会在仓库本身处于特殊状态时就地提示，而不用 toast 一闪而过：
+
+- **合并冲突**（`hasConflicts`）：提示先在编辑器解决冲突并暂存，面板不提供冲突解决界面。
+- **游离 HEAD**（`isDetached`）：提示提交不会落到任何分支，需先新建分支。
+- **Amend**：提交框旁提供「Amend 上次提交」；无初始提交时禁用。
+
+## 开发约定
+
+- **样式 / 类名契约**：`src/ui/styles.css` 与 `src/ui/**/*.tsx` 的类名必须双向一致——组件渲染的类必须有规则，规则也必须被某个组件渲染。`npm run check:styles` 与 `tests/style-classes.test.ts` 会拦住漂移。历史上 `.tabs` 与 `.tabs-bar` 的分叉让内容区丢掉 `flex:1`，四个页签的内容被静默裁掉。
 
 ## License
 

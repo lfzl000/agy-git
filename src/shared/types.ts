@@ -98,6 +98,8 @@ export interface StashEntry {
   index: number;
   branch?: string;
   message: string;
+  /** ISO-8601 timestamp. `git --date=relative` renders in the C locale
+   *  ("2 hours ago"), so the client formats it instead. */
   date?: string;
 }
 
@@ -105,6 +107,8 @@ export interface CommitLogEntry {
   hash: string;
   shortHash: string;
   author: string;
+  /** ISO-8601 committer timestamp. `git --date=relative` is localized by git
+   *  itself, which pins it to the C locale here; the client formats it. */
   date: string;
   subject: string;
   body: string;

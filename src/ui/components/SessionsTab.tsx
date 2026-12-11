@@ -201,6 +201,7 @@ export function SessionsTab({
                                 onDiscardFile(file.path);
                               }}
                               disabled={busy}
+                              title="只丢弃工作区这一侧的改动，暂存区的快照保留"
                             >
                               确认放弃
                             </button>
@@ -218,7 +219,7 @@ export function SessionsTab({
                             className="btn btn-xs btn-danger"
                             onClick={() => setConfirmDiscard(file.path)}
                             disabled={busy}
-                            title="放弃此文件的本地修改"
+                            title="放弃此文件的工作区修改（暂存区那份保留）"
                           >
                             ↩
                           </button>

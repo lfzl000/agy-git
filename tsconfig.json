@@ -13,5 +13,11 @@
     "forceConsistentCasingInFileNames": true,
     "isolatedModules": true
   },
-  "include": ["src/shared/**/*.ts", "src/server/**/*.ts", "src/hook/**/*.ts", "tests/**/*.ts"]
+  "include": [
+    "src/shared/**/*.ts",
+    "src/server/**/*.ts",
+    "src/hook/**/*.ts",
+    "tests/**/*.ts",
+    "scripts/**/*.d.mts"
+  ]
 }

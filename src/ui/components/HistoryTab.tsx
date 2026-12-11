@@ -1,5 +1,6 @@
 import React from 'react';
 import type { CommitLogEntry } from '../../shared/types';
+import { formatAbsoluteTime, formatRelativeTime } from '../time';
 
 export interface HistoryTabProps {
   logs: CommitLogEntry[];
@@ -43,8 +44,8 @@ export function HistoryTab({ logs, busy, onInspectCommit }: HistoryTabProps) {
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span className="group-meta">
-                  {entry.author} · {entry.date}
+                <span className="group-meta" title={formatAbsoluteTime(entry.date)}>
+                  {entry.author} · {formatRelativeTime(entry.date)}
                 </span>
                 {entry.sessionId && (
                   <span className="badge-session" title={`Antigravity-Session: ${entry.sessionId}`}>

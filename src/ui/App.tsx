@@ -71,7 +71,9 @@ export default function App() {
   const [canSendMessage, setCanSendMessage] = useState(false);
   const [pinnedRepo, setPinnedRepo] = useState(false);
   const [panelData, setPanelData] = useState<PanelData | null>(null);
-  const [activeTab, setActiveTab] = useState<PanelTab>('sessions');
+  // Land on the changes tab: the panel's first job is showing what the last
+  // turn touched, and the session grouping is one click away.
+  const [activeTab, setActiveTab] = useState<PanelTab>('changes');
   const [selectedFiles, setSelectedFiles] = useState<Set<string>>(new Set());
   const [focusedSessionId, setFocusedSessionId] = useState<string | undefined>(undefined);
   const [commitMessage, setCommitMessage] = useState('');
@@ -418,13 +420,16 @@ export default function App() {
   const handleDiscardFile = (filePath: string) => {
     if (!currentRepoRoot) return;
     void runPanelMutation(async () => {
+      // Worktree side only: a staged snapshot is a separate decision the user
+      // makes by unstaging, and `git checkout HEAD -- <path>` would drop both.
       const res = await callTool('app_discard_files', {
         repoPath: currentRepoRoot,
         files: [filePath],
+        side: 'worktree',
       });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
       return {
-        successMsg: `已放弃 ${filePath} 的未提交更改`,
+        successMsg: `已放弃 ${filePath} 的工作区改动（暂存区快照保留）`,
         nextPanel: sc?.panelData,
       };
     });
@@ -476,7 +481,7 @@ export default function App() {
   const performCommit = useCallback(
     async (
       messageText: string,
-      opts: { files?: string[]; sessionId?: string } = {},
+      opts: { files?: string[]; sessionId?: string; amend?: boolean } = {},
     ) => {
       const trimmed = messageText.trim();
       if (!currentRepoRoot || !trimmed) return;
@@ -488,6 +493,7 @@ export default function App() {
           ...(opts.files && opts.files.length > 0 && opts.sessionId
             ? { sessionId: opts.sessionId }
             : {}),
+          ...(opts.amend ? { amend: true } : {}),
           includeSessionTrailer: panelData?.prefs.includeSessionTrailer ?? true,
         });
         const sc = res.structuredContent as
@@ -499,8 +505,10 @@ export default function App() {
         lastDraftTimestampRef.current = null;
         return {
           successMsg: sc?.commit
-            ? `提交成功 [${sc.commit.shortHash}] ${sc.commit.subject}`
-            : '提交成功',
+            ? `${opts.amend ? '已 amend' : '提交成功'} [${sc.commit.shortHash}] ${sc.commit.subject}`
+            : opts.amend
+              ? '已 amend 上次提交'
+              : '提交成功',
           nextPanel: sc?.panelData,
         };
       });
@@ -708,7 +716,7 @@ export default function App() {
     ? `提交所选 (${selectedList.length})`
     : `提交已暂存 (${stagedFiles.length})`;
 
-  const executeCommit = (onlyStaged = false) => {
+  const executeCommit = (onlyStaged = false, amend = false) => {
     if (!currentRepoRoot || busy || aiGenerating) return;
     const stagedPaths = stagedFiles.map((f) => f.path);
     const filesToCommit =
@@ -720,6 +728,13 @@ export default function App() {
     if (!hasTargets) return;
 
     const trimmed = commitMessage.trim();
+    // Amend rewrites the previous message, so it needs one. Falling through to
+    // the AI path here would add a *new* commit instead — the opposite of what
+    // the button says.
+    if (!trimmed && amend) {
+      showToast('info', 'Amend 会替换上一次提交的信息，请在提交框里填写新的提交信息。');
+      return;
+    }
     if (!trimmed) {
       const isStagedOnly = onlyStaged || !filesToCommit;
       void handleAiGenerate({
@@ -734,6 +749,7 @@ export default function App() {
     void performCommit(trimmed, {
       files: filesToCommit,
       sessionId: filesToCommit ? focusedSessionId : undefined,
+      amend,
     });
   };
 
@@ -897,6 +913,22 @@ export default function App() {
           </div>
         ) : (
           <>
+            {panelData.repo.hasConflicts && (
+              <div className="notice notice-warn" role="status">
+                <span>
+                  当前仓库处于合并冲突状态。请先在编辑器里解决冲突并暂存，再提交；暂不支持在面板内解决冲突。
+                </span>
+              </div>
+            )}
+
+            {panelData.repo.isDetached && !panelData.repo.hasConflicts && (
+              <div className="notice notice-warn" role="status">
+                <span>
+                  当前处于游离 HEAD（detached HEAD），提交不会落到任何分支。需要保留改动时请先新建分支。
+                </span>
+              </div>
+            )}
+
             {(activeTab === 'sessions' || activeTab === 'changes') && (
               <CommitBox
                 message={commitMessage}
@@ -924,7 +956,9 @@ export default function App() {
                 onAiGenerate={() => void handleAiGenerate()}
                 onClear={() => handleChangeMessage('')}
                 onCommit={() => executeCommit(false)}
+                onAmendCommit={() => executeCommit(false, true)}
                 canCommit={canCommit}
+                canAmend={!panelData.repo?.isInitialCommit}
               />
             )}
 

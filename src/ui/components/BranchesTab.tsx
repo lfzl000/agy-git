@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { BranchInfo, StashEntry } from '../../shared/types';
+import { formatAbsoluteTime, formatRelativeTime } from '../time';
 
 export interface BranchesTabProps {
   branches: BranchInfo[];
@@ -156,7 +157,9 @@ export function BranchesTab({
                   <span className="file-name" style={{ flex: 1 }} title={s.message}>
                     {s.message}
                   </span>
-                  <span className="group-meta">{s.date || ''}</span>
+                  <span className="group-meta" title={formatAbsoluteTime(s.date)}>
+                    {formatRelativeTime(s.date)}
+                  </span>
                   <div className="row-actions">
                     <button
                       type="button"
