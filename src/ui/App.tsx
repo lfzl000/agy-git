@@ -7,19 +7,22 @@ import {
 } from '@modelcontextprotocol/ext-apps';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
-import type {
-  CommitDraft,
-  CommitLogEntry,
-  CommitRuleInfo,
-  CommitRuleSource,
-  CommitSummary,
-  GitFileEntry,
-  PanelData,
-  PanelTab,
-  ResetMode,
-  UserPrefs,
+import {
+  normalizeLocale,
+  type CommitDraft,
+  type CommitLogEntry,
+  type CommitRuleInfo,
+  type CommitRuleSource,
+  type CommitSummary,
+  type GitFileEntry,
+  type PanelData,
+  type PanelTab,
+  type ResetMode,
+  type UiLocale,
+  type UserPrefs,
 } from '../shared/types';
-import { generationLabels, requestSessionDraft, type DraftResponse, type GenerationInput } from './generation';
+import { getGenerationLabels, requestSessionDraft, type DraftResponse, type GenerationInput } from './generation';
+import { getMessages, LOCALE_STORAGE_KEY, LocaleContext, useI18n } from './i18n';
 import { ChangesPage } from './components/ChangesPage';
 import { DiscardDialog } from './components/DiscardDialog';
 import { DiffDrawer } from './components/DiffDrawer';
@@ -65,6 +68,7 @@ function FloatingNotice({ type, text, onClose }: {
   text: string;
   onClose?: () => void;
 }) {
+  const { t } = useI18n();
   const [dismissed, setDismissed] = useState(false);
   if (dismissed) return null;
   return (
@@ -74,7 +78,7 @@ function FloatingNotice({ type, text, onClose }: {
         type="button"
         className="btn btn-xs btn-ghost"
         onClick={onClose ?? (() => setDismissed(true))}
-        aria-label="关闭提示"
+        aria-label={t.app.dismissNotice}
       >
         <Icon name="close" />
       </button>
@@ -124,6 +128,28 @@ export default function App() {
 
   const [connected, setConnected] = useState(false);
   const [panelData, setPanelData] = useState<PanelData | null>(null);
+  const [locale, setLocale] = useState<UiLocale>(() => {
+    try {
+      return normalizeLocale(window.localStorage.getItem(LOCALE_STORAGE_KEY));
+    } catch {
+      return 'zh';
+    }
+  });
+  const t = getMessages(locale);
+  const tRef = useRef(t);
+  tRef.current = t;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+
+  useEffect(() => {
+    document.documentElement.lang = locale === 'en' ? 'en' : 'zh-CN';
+    document.title = t.app.documentTitle;
+    try {
+      window.localStorage.setItem(LOCALE_STORAGE_KEY, locale);
+    } catch {
+      // Ignore storage failures in restricted host iframes.
+    }
+  }, [locale, t.app.documentTitle]);
   // Land on the changes tab: the panel's first job is showing what the last
   // turn touched, and the session grouping is one click away.
   const [activeTab, setActiveTab] = useState<PanelTab | 'settings'>('changes');
@@ -259,6 +285,9 @@ export default function App() {
       }
 
       setPanelData(next);
+      if (next.prefs?.locale) {
+        setLocale(normalizeLocale(next.prefs.locale));
+      }
       if (next.initialTab) {
         setActiveTab(next.initialTab);
       }
@@ -317,7 +346,7 @@ export default function App() {
     app.ontoolresult = (result) => {
       if (cancelled || openingSeq !== refreshSeq.current) return;
       if (result.isError) {
-        showToastRef.current('error', extractTextFromResult(result) || '工具调用失败');
+        showToastRef.current('error', extractTextFromResult(result) || tRef.current.app.toolCallFailed);
         return;
       }
       const sc = result.structuredContent as unknown as PanelData | undefined;
@@ -358,7 +387,7 @@ export default function App() {
         }
       } catch (err) {
         if (!cancelled) {
-          showToastRef.current('error', `连接宿主失败：${err instanceof Error ? err.message : String(err)}`);
+          showToastRef.current('error', tRef.current.app.connectHostFailed(err instanceof Error ? err.message : String(err)));
         }
       }
     })();
@@ -372,10 +401,10 @@ export default function App() {
 
   const callTool = useCallback(async (name: string, args: Record<string, unknown> = {}) => {
     const app = appRef.current;
-    if (!app) throw new Error('尚未连接到宿主');
+    if (!app) throw new Error(tRef.current.app.hostNotConnected);
     const result = await app.callServerTool({ name, arguments: args });
     if (result.isError) {
-      throw new Error(extractTextFromResult(result) || `${name} 执行失败`);
+      throw new Error(extractTextFromResult(result) || tRef.current.app.toolExecFailed(name));
     }
     return result;
   }, []);
@@ -513,7 +542,7 @@ export default function App() {
       });
       const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
       return {
-        successMsg: sc?.message || extractTextFromResult(res) || `${action} 完成`,
+        successMsg: sc?.message || extractTextFromResult(res) || t.app.syncDone(action),
         nextPanel: sc?.panelData,
       };
     });
@@ -528,7 +557,7 @@ export default function App() {
       });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
       return {
-        successMsg: all ? '已暂存全部文件' : `已暂存 ${files.length} 个文件`,
+        successMsg: all ? t.app.stagedAll : t.app.stagedFiles(files.length),
         nextPanel: sc?.panelData,
       };
     });
@@ -543,7 +572,7 @@ export default function App() {
       });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
       return {
-        successMsg: all ? '已全部取消暂存' : `已取消暂存 ${files.length} 个文件`,
+        successMsg: all ? t.app.unstagedAll : t.app.unstagedFiles(files.length),
         nextPanel: sc?.panelData,
       };
     });
@@ -559,7 +588,7 @@ export default function App() {
     void runPanelMutation(async () => {
       const res = await callTool('git_branch', { repoPath: currentRepoRoot, action: 'checkout', name });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-      return { successMsg: `已切换到分支 ${name}`, nextPanel: sc?.panelData };
+      return { successMsg: t.app.checkedOutBranch(name), nextPanel: sc?.panelData };
     });
   };
 
@@ -568,7 +597,7 @@ export default function App() {
     void runPanelMutation(async () => {
       const res = await callTool('git_branch', { repoPath: currentRepoRoot, action: 'create', name });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-      return { successMsg: `已创建并切换到分支 ${name}`, nextPanel: sc?.panelData };
+      return { successMsg: t.app.createdBranch(name), nextPanel: sc?.panelData };
     });
   };
 
@@ -582,7 +611,7 @@ export default function App() {
         includeUntracked: true,
       });
       const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-      return { successMsg: sc?.message || '已创建暂存记录', nextPanel: sc?.panelData };
+      return { successMsg: sc?.message || t.app.stashCreated, nextPanel: sc?.panelData };
     });
   };
 
@@ -591,7 +620,7 @@ export default function App() {
     void runPanelMutation(async () => {
       const res = await callTool('git_stash', { repoPath: currentRepoRoot, action: 'pop', ref });
       const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-      return { successMsg: sc?.message || `已弹出 ${ref}`, nextPanel: sc?.panelData };
+      return { successMsg: sc?.message || t.app.stashPopped(ref), nextPanel: sc?.panelData };
     });
   };
 
@@ -600,7 +629,7 @@ export default function App() {
     void runPanelMutation(async () => {
       const res = await callTool('git_stash', { repoPath: currentRepoRoot, action: 'drop', ref });
       const sc = res.structuredContent as { message?: string; panelData?: PanelData } | undefined;
-      return { successMsg: sc?.message || `已删除 ${ref}`, nextPanel: sc?.panelData };
+      return { successMsg: sc?.message || t.app.stashDropped(ref), nextPanel: sc?.panelData };
     });
   };
 
@@ -609,6 +638,24 @@ export default function App() {
       await callTool('app_update_prefs', { includeSessionTrailer: checked });
       return nextPanelWithPrefs({ includeSessionTrailer: checked });
     });
+  };
+
+  const handleChangeLocale = async (nextLocale: UiLocale) => {
+    if (nextLocale === localeRef.current) return;
+    const prevLocale = localeRef.current;
+    setLocale(nextLocale);
+    setPanelData((prev) => (prev ? { ...prev, prefs: { ...prev.prefs, locale: nextLocale } } : prev));
+    try {
+      const result = await callTool('app_update_prefs', { locale: nextLocale });
+      const saved = result.structuredContent as { prefs?: UserPrefs } | undefined;
+      if (saved?.prefs) {
+        setPanelData((prev) => (prev ? { ...prev, prefs: saved.prefs! } : prev));
+      }
+    } catch (err) {
+      setLocale(prevLocale);
+      setPanelData((prev) => (prev ? { ...prev, prefs: { ...prev.prefs, locale: prevLocale } } : prev));
+      showToast('error', err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleSaveSettings = async (
@@ -624,7 +671,7 @@ export default function App() {
       });
       const saved = result.structuredContent as
         { prefs?: UserPrefs; commitRules?: CommitRuleInfo | null } | undefined;
-      if (!saved?.prefs) throw new Error('宿主未返回保存后的设置');
+      if (!saved?.prefs) throw new Error(tRef.current.app.settingsNotReturned);
       const { prefs, commitRules } = saved;
       setPanelData((prev) => {
         if (!prev) return prev;
@@ -633,9 +680,13 @@ export default function App() {
           prefs,
           commitRules:
             prev.repo?.repoRoot === currentRepoRoot && commitRules !== undefined ? commitRules : prev.commitRules,
+          historyRules:
+            prev.repo?.repoRoot === currentRepoRoot && commitRules?.source === 'history'
+              ? commitRules
+              : prev.historyRules,
         };
       });
-      showToast('success', '已保存设置');
+      showToast('success', tRef.current.app.settingsSaved);
     } finally {
       setBusy(false);
     }
@@ -663,9 +714,9 @@ export default function App() {
         setDraftScope(scopeKey(targetFiles, onlyIndex));
         dirtyMessageRef.current = false;
         if (fallbackReason) {
-          showToast('info', `${fallbackReason}，已生成快速草稿，请确认后提交`);
+          showToast('info', tRef.current.app.fastDraftFallback(fallbackReason));
         } else {
-          showToast('success', '已按提交规则生成快速草稿');
+          showToast('success', tRef.current.app.fastDraftGenerated);
         }
       }
     } catch (err) {
@@ -705,10 +756,8 @@ export default function App() {
         lastDraftTimestampRef.current = null;
         return {
           successMsg: sc?.commit
-            ? `${opts.amend ? '已 amend' : '提交成功'} [${sc.commit.shortHash}] ${sc.commit.subject}`
-            : opts.amend
-              ? '已 amend 上次提交'
-              : '提交成功',
+            ? tRef.current.app.commitSuccessWithInfo(Boolean(opts.amend), sc.commit.shortHash, sc.commit.subject)
+            : tRef.current.app.commitSuccess(Boolean(opts.amend)),
           nextPanel: sc?.panelData,
         };
       });
@@ -721,7 +770,7 @@ export default function App() {
     if (!app || !currentRepoRoot || !commitPaths.length) return;
     const mode = panelData?.prefs.generationMode ?? 'auto';
     if (mode === 'session' && !app.getHostCapabilities()?.message) {
-      showToast('error', '当前面板无法发送消息，请从会话侧栏打开，或在设置中切换生成方式');
+      showToast('error', tRef.current.app.sessionModeUnavailable);
       return;
     }
 
@@ -747,14 +796,14 @@ export default function App() {
         files: contextFiles,
         sessionId: targetSessionId,
         stagedOnly,
-      }).catch(() => showToast('error', '已生成草稿，但未能保存到本地'));
+      }).catch(() => showToast('error', tRef.current.app.draftSaveFailed));
     };
 
     try {
       const scope = { requestId, stagedOnly, repoPath: currentRepoRoot, sessionId: targetSessionId, files: contextFiles };
       let result: DraftResponse | undefined;
       if (mode === 'session') {
-        showToast('info', autoCommit ? '已请求当前会话生成，回填后自动提交' : '正在等待当前会话回填草稿');
+        showToast('info', autoCommit ? tRef.current.app.sessionDraftAutoCommit : tRef.current.app.sessionDraftWaiting);
         result = await requestSessionDraft(
           scope,
           (text) => app.sendMessage({ role: 'user', content: [{ type: 'text', text }] }),
@@ -763,6 +812,7 @@ export default function App() {
             return reply.structuredContent as unknown as PanelData | undefined;
           },
           () => aiJobIdRef.current !== jobId,
+          localeRef.current,
         );
       } else {
         const reply = await callTool('app_generate_ai_draft', {
@@ -783,7 +833,7 @@ export default function App() {
           draft.source !== 'ai' ||
           scopeKey(draft.files ?? [], !!draft.stagedOnly) !== scopeKey(contextFiles, stagedOnly)
         ) {
-          showToast('error', 'AI 返回的请求或范围不一致，请重新生成');
+          showToast('error', tRef.current.app.draftScopeMismatch);
           return;
         }
         const generatedMessage = draft.message.trim();
@@ -792,17 +842,17 @@ export default function App() {
         setDraftScope(scopeKey(contextFiles, stagedOnly));
         dirtyMessageRef.current = false;
         if (autoCommit) {
-          showToast('info', 'AI 已生成提交信息，正在自动提交...');
+          showToast('info', tRef.current.app.aiAutoCommitting);
           await performCommit(generatedMessage, commitArgs);
         } else {
           saveResult(generatedMessage);
-          showToast('success', `已通过${generationLabels[mode]}生成并回填草稿`);
+          showToast('success', tRef.current.app.aiDraftFilled(getGenerationLabels(localeRef.current)[mode]));
         }
         return;
       }
 
       // Rule-based drafts always require review, even after “生成并提交”.
-      await handleFastDraft(undefined, undefined, result?.reason || '后台 AI 不可用');
+      await handleFastDraft(undefined, undefined, result?.reason || tRef.current.app.aiUnavailable);
     } catch (err) {
       if (aiJobIdRef.current !== jobId) return;
       setAiGenerating(false);
@@ -827,9 +877,9 @@ export default function App() {
   const changeGroups: ChangeGroupInput[] = useMemo(
     () =>
       hasSessionAttribution
-        ? groupSessions(panelData?.sessions ?? [])
-        : groupChanges(panelData?.repo?.files ?? []),
-    [hasSessionAttribution, panelData?.sessions, panelData?.repo?.files],
+        ? groupSessions(panelData?.sessions ?? [], locale)
+        : groupChanges(panelData?.repo?.files ?? [], locale),
+    [hasSessionAttribution, panelData?.sessions, panelData?.repo?.files, locale],
   );
 
   const allDiscardTargets = useMemo(
@@ -870,7 +920,7 @@ export default function App() {
       : undefined;
   const staleDraft = !!commitMessage.trim() && !!draftScope && draftScope !== scopeKey(commitPaths, stagedOnly);
   const canCommit = commitPaths.length > 0 && !staleDraft && !panelData?.repo?.hasConflicts;
-  const commitModeLabel = stagedOnly ? `提交已暂存 (${commitPaths.length})` : `提交所选 (${commitPaths.length})`;
+  const commitModeLabel = stagedOnly ? t.app.commitStaged(commitPaths.length) : t.app.commitSelected(commitPaths.length);
 
   const executeCommit = (amend = false) => {
     if (!currentRepoRoot || busy || aiGenerating || !canCommit) return;
@@ -917,7 +967,7 @@ export default function App() {
         title: file.path,
         filePath: file.path,
         stagedMode: staged,
-        diffText: `加载 Diff 失败：${err instanceof Error ? err.message : String(err)}`,
+        diffText: tRef.current.app.diffLoadFailed(err instanceof Error ? err.message : String(err)),
         loading: false,
       });
     }
@@ -1062,7 +1112,7 @@ export default function App() {
         setDiffDrawer({
           title: path,
           filePath: path,
-          diffText: `加载 Diff 失败：${err instanceof Error ? err.message : String(err)}`,
+          diffText: tRef.current.app.diffLoadFailed(err instanceof Error ? err.message : String(err)),
           loading: false,
           overlay: true,
         });
@@ -1100,7 +1150,7 @@ export default function App() {
         if (resetSeq.current !== seq) return;
         const sc = res.structuredContent as { files?: string[]; collisions?: string[] } | undefined;
         if (!Array.isArray(sc?.files) || !Array.isArray(sc.collisions))
-          throw new Error('重置预览不完整，请更新并重启插件服务');
+          throw new Error(tRef.current.app.resetPreviewIncomplete);
         setResetPreview({ files: sc.files, collisions: sc.collisions });
       } catch (err) {
         if (resetSeq.current !== seq) return;
@@ -1168,7 +1218,7 @@ export default function App() {
       const sc = res.structuredContent as
         { shortHash?: string; subject?: string; panelData?: PanelData } | undefined;
       return {
-        message: `已还原 ${entry.shortHash} → 新提交 [${sc?.shortHash ?? ''}] ${sc?.subject ?? ''}`.trim(),
+        message: tRef.current.app.revertedCommit(entry.shortHash, sc?.shortHash ?? '', sc?.subject ?? ''),
         nextPanel: sc?.panelData,
       };
     });
@@ -1191,7 +1241,7 @@ export default function App() {
           { shortHash?: string; lostFiles?: string[]; panelData?: PanelData } | undefined;
         const lost = sc?.lostFiles?.length ?? 0;
         return {
-          message: `已${mode} 重置到 ${sc?.shortHash ?? entry.shortHash}${lost > 0 ? `，丢弃了 ${lost} 个文件的未提交改动` : ''}`,
+          message: tRef.current.app.resetCommit(mode, sc?.shortHash ?? entry.shortHash, lost),
           nextPanel: sc?.panelData,
         };
       });
@@ -1214,7 +1264,7 @@ export default function App() {
         const sc = res.structuredContent as
           { name?: string; shortHash?: string; panelData?: PanelData } | undefined;
         return {
-          message: `已创建标签 ${sc?.name ?? name} → ${sc?.shortHash ?? entry.shortHash}`,
+          message: tRef.current.app.createdTag(sc?.name ?? name, sc?.shortHash ?? entry.shortHash),
           nextPanel: sc?.panelData,
         };
       });
@@ -1235,10 +1285,10 @@ export default function App() {
         ToggleAuxPaneResultSchema as unknown as Parameters<McpApp['request']>[1],
       );
       if (res.isError) {
-        showToast('info', `文件位于：${absPath}`);
+        showToast('info', tRef.current.app.fileLocation(absPath));
       }
     } catch {
-      showToast('info', `当前视图不支持直接打开编辑器：${absPath}`);
+      showToast('info', tRef.current.app.openEditorUnsupported(absPath));
     }
   };
 
@@ -1319,7 +1369,7 @@ export default function App() {
       });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
       return {
-        successMsg: `已放弃 ${paths.length} 个文件的工作区改动（暂存区快照保留）`,
+        successMsg: tRef.current.app.discardedWorktree(paths.length),
         nextPanel: sc?.panelData,
       };
     });
@@ -1427,12 +1477,12 @@ export default function App() {
   // Narrowing here (rather than at each use) keeps the two call sites from
   // drifting apart by declaring different locals.
   const repo = panelData?.repo;
-  const emptyDiffHint = mode === 'stacked' ? '点击上方文件查看差异' : '点击左侧文件查看差异';
+  const emptyDiffHint = mode === 'stacked' ? t.app.emptyDiffStacked : t.app.emptyDiffWide;
 
   const repoWarning = repo?.hasConflicts
-    ? '请先在编辑器里解决合并冲突并暂存，再提交。'
+    ? t.app.conflictWarning
     : repo?.isDetached
-      ? '当前处于游离 HEAD。要保留提交，请先新建分支。'
+      ? t.app.detachedWarning
       : null;
   const lastCommitAt = panelData?.logs?.[0]?.date;
 
@@ -1449,7 +1499,7 @@ export default function App() {
       onChangeScope={setScope}
       onCancelGeneration={() => {
         cancelGeneration();
-        showToast('info', '已取消等待，不会回填或自动提交');
+        showToast('info', tRef.current.app.generationCancelled);
       }}
       groups={changeGroups}
       view={changeView}
@@ -1462,7 +1512,7 @@ export default function App() {
       hasStaged={stagedFiles.length > 0}
       collapsedGroups={collapsedGroups}
       collapsedDirs={collapsedDirs}
-      emptyHint={hasSessionAttribution ? '当前没有改动归属到会话，工作区是干净的。' : undefined}
+      emptyHint={hasSessionAttribution ? t.app.emptySessionHint : undefined}
       commitMessage={commitMessage}
       selectedCount={selectedList.length}
       stagedCount={stagedFiles.length}
@@ -1542,79 +1592,85 @@ export default function App() {
     ) : null;
 
   return (
-    <div className="app-shell" ref={setRootEl} data-layout={mode} data-fullscreen={fullscreen}>
-      <Header
-        repo={panelData?.repo ?? null}
-        busy={locked}
-        onRefresh={() => void refreshState({ forceDraftSync: false })}
-        onSync={handleSync}
-      />
+    <LocaleContext.Provider value={locale}>
+      <div className="app-shell" ref={setRootEl} data-layout={mode} data-fullscreen={fullscreen}>
+        <Header
+          repo={panelData?.repo ?? null}
+          busy={locked}
+          onRefresh={() => void refreshState({ forceDraftSync: false })}
+          onSync={handleSync}
+        />
 
-      <nav className="tabs" role="tablist" aria-label="功能页签">
-        {(
-          [
-            { id: 'overview', label: 'Git 总览' },
-            { id: 'changes', label: '变更记录' },
-            { id: 'settings', label: '设置' },
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.id}
-            className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
-            {tab.id === 'changes' && totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
-          </button>
-        ))}
-      </nav>
+        <nav className="tabs" role="tablist" aria-label={t.app.tabsLabel}>
+          {(
+            [
+              { id: 'overview', label: t.app.tabOverview },
+              { id: 'changes', label: t.app.tabChanges },
+              { id: 'settings', label: t.app.tabSettings },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.id}
+              className={`tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+              {tab.id === 'changes' && totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
+            </button>
+          ))}
+        </nav>
 
-      <div className="toast-layer">
-        {toast && <FloatingNotice {...toast} onClose={() => setToast(null)} />}
-        {activeTab === 'changes' && repoWarning && (
-          <FloatingNotice key={`${currentRepoRoot}:${repoWarning}`} type="warn" text={repoWarning} />
-        )}
-        {activeTab === 'changes' && staleDraft && (
-          <FloatingNotice key={currentRepoRoot} type="warn" text="范围已变化，请重新生成或编辑草稿后提交。" />
-        )}
-      </div>
+        <div className="toast-layer">
+          {toast && <FloatingNotice {...toast} onClose={() => setToast(null)} />}
+          {activeTab === 'changes' && repoWarning && (
+            <FloatingNotice key={`${currentRepoRoot}:${repoWarning}`} type="warn" text={repoWarning} />
+          )}
+          {activeTab === 'changes' && staleDraft && (
+            <FloatingNotice key={currentRepoRoot} type="warn" text={t.app.staleDraftWarning} />
+          )}
+        </div>
 
-      <main
-        className={`main-body main-body--${mode}${
-          panelData?.repo && activeTab === 'changes' ? ' main-body--changes' : ''
-        }${activeTab === 'settings' ? ' main-body--settings' : ''}`}
-      >
-        {connected && panelData && (
-          <div hidden={activeTab !== 'settings'}>
-            <SettingsPage
-              prefs={panelData.prefs}
-              commitRules={
-                panelData.projectRules ??
-                (panelData.commitRules?.source === 'project' ? panelData.commitRules : null)
-              }
-              busy={locked}
-              onSaveSettings={handleSaveSettings}
-              onTestApi={async (input) => {
-                await callTool('app_test_openai', { ...input });
-                showToast('success', '连接成功，模型已响应测试消息');
-              }}
-              onSaveError={(message) => showToast('error', message)}
-            />
-          </div>
-        )}
-        {!connected ? (
-          <div className="empty-state">正在连接 Antigravity 宿主...</div>
-        ) : activeTab === 'settings' ? null : !panelData?.repo ? (
-          <div className="empty-state">
-            {panelData?.error ||
-              '未检测到当前会话的 Git 工作区。面板会自动跟随所在工作区，请先在编辑器中打开一个 Git 项目。'}
-          </div>
-        ) : activeTab === 'overview' ? (
-          overviewNode
-        ) : (
+        <main
+          className={`main-body main-body--${mode}${
+            panelData?.repo && activeTab === 'changes' ? ' main-body--changes' : ''
+          }${activeTab === 'settings' ? ' main-body--settings' : ''}`}
+        >
+          {connected && panelData && (
+            <div hidden={activeTab !== 'settings'}>
+              <SettingsPage
+                locale={locale}
+                prefs={panelData.prefs}
+                commitRules={
+                  panelData.projectRules ??
+                  (panelData.commitRules?.source === 'project' ? panelData.commitRules : null)
+                }
+                historyRules={
+                  panelData.historyRules ??
+                  (panelData.commitRules?.source === 'history' ? panelData.commitRules : null)
+                }
+                busy={locked}
+                onChangeLocale={handleChangeLocale}
+                onSaveSettings={handleSaveSettings}
+                onTestApi={async (input) => {
+                  await callTool('app_test_openai', { ...input });
+                  showToast('success', tRef.current.app.apiTestSuccess);
+                }}
+                onSaveError={(message) => showToast('error', message)}
+              />
+            </div>
+          )}
+          {!connected ? (
+            <div className="empty-state">{t.app.connecting}</div>
+          ) : activeTab === 'settings' ? null : !panelData?.repo ? (
+            <div className="empty-state">
+              {panelData?.error || t.app.noRepo}
+            </div>
+          ) : activeTab === 'overview' ? (
+            overviewNode
+          ) : (
           <>
             {mode === 'narrow' ? (
               /* Narrow keeps the pre-existing single column; the drawer below
@@ -1726,6 +1782,7 @@ export default function App() {
           onClose={closeDiff}
         />
       )}
-    </div>
+      </div>
+    </LocaleContext.Provider>
   );
 }

@@ -11,6 +11,7 @@
 import { Modal } from './Controls';
 import React, { useState } from 'react';
 import type { CommitLogEntry, ResetMode } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 
 export interface RevertDialogProps {
@@ -22,8 +23,9 @@ export interface RevertDialogProps {
 }
 
 export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertDialogProps) {
+  const { t } = useI18n();
   return (
-    <Modal label="还原此提交" busy={busy} onClose={onClose}>
+    <Modal label={t.revertDialog.title} busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
 
@@ -32,16 +34,17 @@ export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertD
         <div className="overlay__header">
           <span className="diff-title overlay__title">
             <Icon name="revert" className="icon--inline" />
-            还原此提交
+            {t.revertDialog.title}
           </span>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
-            关闭
+            {t.common.close}
           </button>
         </div>
         <div className="overlay__body">
           <p className="overlay__lede">
-            将在当前分支上新建一个提交，内容是 <strong>撤销</strong> 下面这个提交的改动。
-            历史不会被改写，已有的提交仍然存在。
+            {t.revertDialog.ledeBefore}
+            <strong>{t.revertDialog.ledeStrong}</strong>
+            {t.revertDialog.ledeAfter}
           </p>
           <div className="confirm-card">
             <div className="confirm-card__subject">{entry.subject}</div>
@@ -50,17 +53,15 @@ export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertD
               <span>{entry.author}</span>
             </div>
           </div>
-          <p className="overlay__note">
-            如果这个提交改动的文件当前还有未提交的修改，或撤销时产生冲突，操作会自动取消， 工作区保持原样。
-          </p>
+          <p className="overlay__note">{t.revertDialog.note}</p>
           {error && <div className="overlay__error">{error}</div>}
         </div>
         <div className="overlay__footer">
           <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
-            取消
+            {t.common.cancel}
           </button>
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={onConfirm}>
-            {busy ? '还原中…' : '确认还原'}
+            {busy ? t.revertDialog.confirming : t.revertDialog.confirm}
           </button>
         </div>
       </div>
@@ -80,11 +81,7 @@ export interface ResetDialogProps {
   onClose: () => void;
 }
 
-const RESET_MODES: ReadonlyArray<readonly [ResetMode, string, string]> = [
-  ['soft', '软重置', '移动分支，改动留在暂存区'],
-  ['mixed', '混合重置', '移动分支，改动留在工作区（默认）'],
-  ['hard', '硬重置', '移动分支并丢弃已跟踪文件的未提交改动'],
-];
+const RESET_MODE_VALUES: readonly ResetMode[] = ['soft', 'mixed', 'hard'];
 
 export function ResetDialog({
   entry,
@@ -96,6 +93,7 @@ export function ResetDialog({
   onConfirm,
   onClose,
 }: ResetDialogProps) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<ResetMode>('mixed');
 
   // The loss list must be in front of the user before a hard reset can be
@@ -104,7 +102,7 @@ export function ResetDialog({
   const hardBlocked = mode === 'hard' && (previewLoading || lostFiles === null || collisions.length > 0);
 
   return (
-    <Modal label="重置到此提交" busy={busy} onClose={onClose}>
+    <Modal label={t.resetDialog.title} busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
 
@@ -113,47 +111,49 @@ export function ResetDialog({
         <div className="overlay__header">
           <span className="diff-title overlay__title">
             <Icon name="reset" className="icon--inline" />
-            重置到此提交
+            {t.resetDialog.title}
           </span>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
-            关闭
+            {t.common.close}
           </button>
         </div>
         <div className="overlay__body">
           <p className="overlay__lede">
-            把当前分支移动到 <strong>{entry.shortHash}</strong>（{entry.subject}）。
-            这个提交之后的提交会不再属于当前分支。
+            {t.resetDialog.ledeBefore}
+            <strong>{entry.shortHash}</strong>
+            {t.resetDialog.ledeAfter(entry.subject)}
           </p>
 
-          <div className="reset-modes" role="radiogroup" aria-label="重置模式">
-            {RESET_MODES.map(([value, label, description]) => (
-              <button
-                key={value}
-                type="button"
-                role="radio"
-                aria-checked={mode === value}
-                className={`reset-mode ${mode === value ? 'reset-mode--active' : ''} ${
-                  value === 'hard' ? 'reset-mode--danger' : ''
-                }`}
-                onClick={() => setMode(value)}
-              >
-                <span className="reset-mode__label">{label}</span>
-                <span className="reset-mode__desc">{description}</span>
-              </button>
-            ))}
+          <div className="reset-modes" role="radiogroup" aria-label={t.resetDialog.modesLabel}>
+            {RESET_MODE_VALUES.map((value) => {
+              const { label, desc } = t.resetDialog.modes[value];
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === value}
+                  className={`reset-mode ${mode === value ? 'reset-mode--active' : ''} ${
+                    value === 'hard' ? 'reset-mode--danger' : ''
+                  }`}
+                  onClick={() => setMode(value)}
+                >
+                  <span className="reset-mode__label">{label}</span>
+                  <span className="reset-mode__desc">{desc}</span>
+                </button>
+              );
+            })}
           </div>
 
           {mode === 'hard' && (
             <div className="overlay__danger">
-              <div className="overlay__danger-title">下列已跟踪文件的未提交改动会被丢弃：</div>
-              {previewLoading && <div className="overlay__hint">正在统计…</div>}
+              <div className="overlay__danger-title">{t.resetDialog.hardDangerTitle}</div>
+              {previewLoading && <div className="overlay__hint">{t.resetDialog.hardLoading}</div>}
               {!previewLoading && lostFiles === null && (
-                <div className="overlay__hint">
-                  无法统计将被丢弃的文件，硬重置已禁用。可以改用混合重置或软重置，或先关闭本对话框。
-                </div>
+                <div className="overlay__hint">{t.resetDialog.hardUnavailable}</div>
               )}
               {!previewLoading && lostFiles !== null && lostFiles.length === 0 && (
-                <div className="overlay__hint">没有已跟踪文件的未提交改动。</div>
+                <div className="overlay__hint">{t.resetDialog.hardNone}</div>
               )}
               {!previewLoading && lostFiles !== null && lostFiles.length > 0 && (
                 <ul className="overlay__file-list">
@@ -164,7 +164,7 @@ export function ResetDialog({
               )}
               {collisions.length > 0 && (
                 <div role="alert">
-                  以下未跟踪或被忽略的文件会被覆盖。请先移走或备份，硬重置已禁用。
+                  {t.resetDialog.hardCollisions}
                   <ul className="overlay__file-list">
                     {collisions.map((file) => (
                       <li key={file}>{file}</li>
@@ -179,7 +179,7 @@ export function ResetDialog({
         </div>
         <div className="overlay__footer">
           <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
-            取消
+            {t.common.cancel}
           </button>
           <button
             type="button"
@@ -187,7 +187,7 @@ export function ResetDialog({
             disabled={busy || hardBlocked}
             onClick={() => onConfirm(mode)}
           >
-            {busy ? '重置中…' : mode === 'hard' ? '确认硬重置' : '确认重置'}
+            {busy ? t.resetDialog.confirming : mode === 'hard' ? t.resetDialog.confirmHard : t.resetDialog.confirm}
           </button>
         </div>
       </div>
@@ -204,6 +204,7 @@ export interface TagDialogProps {
 }
 
 export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogProps) {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
 
@@ -214,7 +215,7 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
   };
 
   return (
-    <Modal label="创建标签" busy={busy} onClose={onClose}>
+    <Modal label={t.tagDialog.title} busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
 
@@ -223,18 +224,20 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
         <div className="overlay__header">
           <span className="diff-title overlay__title">
             <Icon name="tag" className="icon--inline" />
-            创建标签
+            {t.tagDialog.title}
           </span>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
-            关闭
+            {t.common.close}
           </button>
         </div>
         <form className="overlay__body" onSubmit={submit}>
           <p className="overlay__lede">
-            在 <strong>{entry.shortHash}</strong>（{entry.subject}）上创建标签。
+            {t.tagDialog.ledeBefore}
+            <strong>{entry.shortHash}</strong>
+            {t.tagDialog.ledeAfter(entry.subject)}
           </p>
           <label className="overlay__field">
-            <span className="overlay__field-label">标签名</span>
+            <span className="overlay__field-label">{t.tagDialog.nameLabel}</span>
             <input
               className="text-input"
               placeholder="v1.0.0"
@@ -245,26 +248,24 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
             />
           </label>
           <label className="overlay__field">
-            <span className="overlay__field-label">说明（可选，填写后创建附注标签）</span>
+            <span className="overlay__field-label">{t.tagDialog.messageLabel}</span>
             <textarea
               className="commit-textarea"
-              placeholder="留空创建轻量标签"
+              placeholder={t.tagDialog.messagePlaceholder}
               value={message}
               disabled={busy}
               style={{ minHeight: 56 }}
               onChange={(event) => setMessage(event.target.value)}
             />
           </label>
-          <p className="overlay__note">
-            同名标签已存在时会直接拒绝，不会移动既有标签——已经发布的标记不应该被悄悄改指。
-          </p>
+          <p className="overlay__note">{t.tagDialog.note}</p>
           {error && <div className="overlay__error">{error}</div>}
           <div className="overlay__footer">
             <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
-              取消
+              {t.common.cancel}
             </button>
             <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !name.trim()}>
-              {busy ? '创建中…' : '创建标签'}
+              {busy ? t.tagDialog.confirming : t.tagDialog.confirm}
             </button>
           </div>
         </form>

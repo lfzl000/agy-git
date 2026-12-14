@@ -9,6 +9,7 @@
 import { Modal } from './Controls';
 import React, { useState } from 'react';
 import type { StashEntry } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { formatAbsoluteTime, formatRelativeTime } from '../time';
 import { IconLabel } from './Icon';
 
@@ -22,6 +23,7 @@ export interface StashDialogProps {
 }
 
 export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: StashDialogProps) {
+  const { locale, t } = useI18n();
   const [message, setMessage] = useState('');
   const [confirmDrop, setConfirmDrop] = useState<string | null>(null);
 
@@ -32,7 +34,7 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
   };
 
   return (
-    <Modal label="暂存栈" busy={busy} onClose={onClose}>
+    <Modal label={t.stashDialog.title} busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--stash"
 
@@ -40,28 +42,28 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
       >
         <div className="overlay__header">
           <span className="diff-title overlay__title">
-            <IconLabel name="stash">暂存栈 ({stashes.length})</IconLabel>
+            <IconLabel name="stash">{t.stashDialog.titleWithCount(stashes.length)}</IconLabel>
           </span>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
-            关闭
+            {t.common.close}
           </button>
         </div>
 
         <form className="inline-form overlay__form" onSubmit={submit}>
           <input
             className="text-input"
-            placeholder="备注（可选，包含未跟踪文件）"
+            placeholder={t.stashDialog.placeholder}
             value={message}
             disabled={busy}
             onChange={(event) => setMessage(event.target.value)}
           />
           <button type="submit" className="btn btn-sm" disabled={busy}>
-            创建
+            {t.stashDialog.create}
           </button>
         </form>
 
         {stashes.length === 0 ? (
-          <div className="overlay__empty">暂无暂存记录</div>
+          <div className="overlay__empty">{t.stashDialog.empty}</div>
         ) : (
           <div className="file-list overlay__list">
             {stashes.map((stash) => {
@@ -72,18 +74,18 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
                   <span className="file-name" style={{ flex: 1 }} title={stash.message}>
                     {stash.message}
                   </span>
-                  <span className="group-meta" title={formatAbsoluteTime(stash.date)}>
-                    {formatRelativeTime(stash.date)}
+                  <span className="group-meta" title={formatAbsoluteTime(stash.date, locale)}>
+                    {formatRelativeTime(stash.date, undefined, locale)}
                   </span>
                   <div className="row-actions">
                     <button
                       type="button"
                       className="btn btn-xs"
                       disabled={busy}
-                      title="把暂存内容恢复到工作区，并删除这条记录"
+                      title={t.stashDialog.popTitle}
                       onClick={() => onPop(stash.ref)}
                     >
-                      弹出
+                      {t.stashDialog.pop}
                     </button>
                     {confirming ? (
                       <>
@@ -96,14 +98,14 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
                             onDrop(stash.ref);
                           }}
                         >
-                          确认删除
+                          {t.stashDialog.confirmDrop}
                         </button>
                         <button
                           type="button"
                           className="btn btn-xs btn-ghost"
                           onClick={() => setConfirmDrop(null)}
                         >
-                          取消
+                          {t.common.cancel}
                         </button>
                       </>
                     ) : (
@@ -111,10 +113,10 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
                         type="button"
                         className="btn btn-xs btn-danger"
                         disabled={busy}
-                        title="永久删除这条暂存记录"
+                        title={t.stashDialog.dropTitle}
                         onClick={() => setConfirmDrop(stash.ref)}
                       >
-                        删除
+                        {t.stashDialog.drop}
                       </button>
                     )}
                   </div>

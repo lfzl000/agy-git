@@ -9,13 +9,32 @@ export interface Feedback {
 // Serialized into an isolated world in the desktop window. Only a trusted
 // button click can queue an ID. The page supplies neither paths nor messages.
 export function installButton() {
+  const texts = {
+    zh: {
+      buttonTitle: '生成提交信息并本地提交本会话改动，共用文件按行拆分，不推送',
+      openTitle: '打开完整 Git 面板',
+      checking: '正在检查改动…',
+      committing: '正在生成并提交…',
+      otherBusy: '其他会话正在处理…',
+      idle: '生成并提交本会话改动',
+    },
+    en: {
+      buttonTitle: 'Generate a commit message and locally commit this session’s changes (shared files split by line, no push)',
+      openTitle: 'Open full Git panel',
+      checking: 'Checking changes…',
+      committing: 'Generating & committing…',
+      otherBusy: 'Another session is running…',
+      idle: 'Commit Session Changes',
+    },
+  };
+  let activeLocale: 'zh' | 'en' = 'zh';
   const current = () => location.pathname.match(/^\/c\/([a-zA-Z0-9_-]{1,128})(?:\/|$)/)?.[1] || '';
   const root = document.createElement('div');
   root.dataset.agyExtRoot = 'agy-git';
   root.style.cssText = 'padding:9px 11px 10px;border-top:1px solid color-mix(in srgb,currentColor 9%,transparent);flex:none';
   const button = document.createElement('button');
   button.type = 'button';
-  button.title = '生成提交信息并本地提交本会话改动，共用文件按行拆分，不推送';
+  button.title = texts.zh.buttonTitle;
   button.dataset.testid = 'agy-git-quick-commit';
   button.style.cssText = [
     'display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;min-height:32px',
@@ -40,7 +59,7 @@ export function installButton() {
   button.append(icon, label);
   const open = document.createElement('button');
   open.type = 'button';
-  open.title = '打开完整 Git 面板';
+  open.title = texts.zh.openTitle;
   open.setAttribute('aria-label', open.title);
   open.dataset.testid = 'agy-git-open-panel';
   open.style.cssText = 'display:grid;place-items:center;width:28px;height:30px;border-radius:6px;opacity:.55;cursor:pointer;color:inherit';
@@ -74,13 +93,20 @@ export function installButton() {
     if (!event.isTrusted || !button.isConnected || button.disabled || !mountedId || mountedId !== current()) return;
     queued = mountedId;
     button.disabled = true;
-    label.textContent = '正在检查改动…';
+    label.textContent = texts[activeLocale].checking;
     note.hidden = true;
   };
 
-  function tick(feedback?: Feedback) {
+  function tick(feedback?: Feedback, locale?: 'zh' | 'en') {
     clearTimeout(expiry);
     expiry = setTimeout(() => root.remove(), 10000);
+    activeLocale = locale === 'en' ? 'en' : 'zh';
+    const copy = texts[activeLocale];
+    if (button.title !== copy.buttonTitle) button.title = copy.buttonTitle;
+    if (open.title !== copy.openTitle) {
+      open.title = copy.openTitle;
+      open.setAttribute('aria-label', copy.openTitle);
+    }
     const id = current();
     const inFlight = feedback?.state === 'busy';
     if (pendingId !== id || !inFlight) pendingId = '';
@@ -104,9 +130,9 @@ export function installButton() {
     queued = '';
     const info = feedback?.id === id ? feedback : undefined;
     const busy = !!intent || inFlight;
-    const title = intent ? '正在检查改动…' : inFlight
-      ? (info ? '正在生成并提交…' : '其他会话正在处理…')
-      : '生成并提交本会话改动';
+    const title = intent ? copy.checking : inFlight
+      ? (info ? copy.committing : copy.otherBusy)
+      : copy.idle;
     if (label.textContent !== title) label.textContent = title;
     if (button.disabled !== busy) button.disabled = busy;
     button.style.cursor = busy ? 'progress' : 'pointer';

@@ -31,10 +31,10 @@ import {
   unstageAll,
   unstageFiles,
 } from '../shared/git.js';
-import { generateRuleBasedDraft, resolveCommitRules } from '../shared/commit-rules.js';
+import { describeHistoryCommitRules, generateRuleBasedDraft, resolveCommitRules } from '../shared/commit-rules.js';
 import type { PluginStore } from '../shared/store.js';
-import { COMMIT_RULE_SOURCES, GENERATION_MODES, getCommitRuleSource } from '../shared/types.js';
-import type { CommitRuleInfo, PanelData, PanelTab, SessionChangeGroup, UserPrefs } from '../shared/types.js';
+import { COMMIT_RULE_SOURCES, GENERATION_MODES, UI_LOCALES, getCommitRuleSource } from '../shared/types.js';
+import type { CommitLogEntry, CommitRuleInfo, PanelData, PanelTab, SessionChangeGroup, UserPrefs } from '../shared/types.js';
 import { chatCompletion, normalizeApiUrl } from './openai.js';
 import { generateAiCommitDraft } from './ai-draft.js';
 import { conversationWorkspace, lastViewedConversationId, projectFolders } from './workspace.js';
@@ -559,6 +559,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
         customCommitRules: { type: 'string', description: '全局提交规则内容。' },
         commitRuleSource: { type: 'string', enum: COMMIT_RULE_SOURCES },
         generationMode: { type: 'string', enum: GENERATION_MODES },
+        locale: { type: 'string', enum: UI_LOCALES },
         cliModel: { type: 'string' },
         ...apiFields,
       },
@@ -692,6 +693,21 @@ async function resolveFilesForSession(
   };
 }
 
+const HISTORY_RULE_LOG_LIMIT = 20;
+
+async function resolveRulesForRepo(
+  repoRoot: string | null,
+  targetFiles: string[],
+  prefs: UserPrefs,
+  existingLogs?: CommitLogEntry[],
+): Promise<CommitRuleInfo> {
+  if (getCommitRuleSource(prefs) === 'history') {
+    const logs = existingLogs ?? (repoRoot ? await getLog(repoRoot, HISTORY_RULE_LOG_LIMIT).catch(() => []) : []);
+    return resolveCommitRules(repoRoot, targetFiles, prefs, logs);
+  }
+  return resolveCommitRules(repoRoot, targetFiles, prefs);
+}
+
 export async function buildPanelData(
   store: PluginStore,
   opts: {
@@ -714,12 +730,13 @@ export async function buildPanelData(
     const mergedRepos = Array.from(
       new Set(runtime.recentRepos.filter((p) => fs.existsSync(p))),
     );
+    const ruleSource = getCommitRuleSource(prefs);
     return {
       repo: null,
       activeConversationId,
       recentRepos: mergedRepos,
       sessions: [],
-      commitRules: getCommitRuleSource(prefs) === 'project' ? null : resolveCommitRules(null, [], prefs),
+      commitRules: ruleSource === 'project' || ruleSource === 'history' ? null : resolveCommitRules(null, [], prefs),
       draft: null,
       branches: [],
       stashes: [],
@@ -767,6 +784,7 @@ export async function buildPanelData(
     repoRoot,
     repo.files.map((f) => f.path),
     currentPrefs,
+    logs,
   );
   const draft = store.getDraft(repoRoot);
   const updatedRuntime = store.getRuntime();
@@ -782,6 +800,7 @@ export async function buildPanelData(
     commitRules,
     projectRules: commitRules.source === 'project' ? commitRules :
       resolveCommitRules(repoRoot, repo.files.map(f => f.path), { ...currentPrefs, commitRuleSource: 'project' }),
+    historyRules: commitRules.source === 'history' ? commitRules : describeHistoryCommitRules(logs),
     draft,
     branches,
     stashes,
@@ -803,11 +822,15 @@ function summarizePanelText(data: PanelData): string {
   );
   const ruleSummary = data.commitRules?.source === 'global'
     ? '已启用全局提交规则'
-    : data.commitRules?.source === 'default'
-      ? '已启用默认提交规则'
-      : data.commitRules?.sourceFiles.length
-        ? `已加载规范：${data.commitRules.sourceFiles.join(', ')}`
-        : '未发现 AGENTS.md（默认 Conventional Commits）';
+    : data.commitRules?.source === 'history'
+      ? data.commitRules.previewExcerpt
+        ? '已启用历史提交参考规则'
+        : '已启用历史提交参考规则（暂无历史提交）'
+      : data.commitRules?.source === 'default'
+        ? '已启用默认提交规则'
+        : data.commitRules?.sourceFiles.length
+          ? `已加载规范：${data.commitRules.sourceFiles.join(', ')}`
+          : '未发现 AGENTS.md（默认 Conventional Commits）';
 
   return [
     `仓库：${data.repo.repoName} (${data.repo.repoRoot})`,
@@ -882,6 +905,13 @@ export async function handleToolCall(
 
     if (name === 'app_update_prefs' || name === 'app_test_openai') {
       const patch: Partial<UserPrefs> = {};
+      if (rawArgs.locale !== undefined) {
+        const requestedLocale = UI_LOCALES.find((l) => l === rawArgs.locale);
+        if (!requestedLocale) {
+          return { isError: true, content: [{ type: 'text', text: '无效的界面语言。' }] };
+        }
+        patch.locale = requestedLocale;
+      }
       if (rawArgs.generationMode !== undefined) {
         const mode = GENERATION_MODES.find((m) => m === rawArgs.generationMode);
         if (!mode) throw new Error('无效的提交信息生成方式');
@@ -928,7 +958,9 @@ export async function handleToolCall(
         if (source === 'global' && !nextPrefs.customCommitRules?.trim()) {
           return { isError: true, content: [{ type: 'text', text: '请先填写全局提交规则。' }] };
         }
-        commitRules = source === 'project' && !repoRoot ? null : resolveCommitRules(repoRoot, files, nextPrefs);
+        commitRules = (source === 'project' || source === 'history') && !repoRoot
+          ? null
+          : await resolveRulesForRepo(repoRoot, files, nextPrefs);
       }
       const prefs = store.updatePrefs(patch, apiKey);
       return {
@@ -985,7 +1017,7 @@ export async function handleToolCall(
         targetGroup = groups.find((g) => g.conversationId === sessionId);
       }
 
-      const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
+      const rules = await resolveRulesForRepo(repoRoot, targetFiles, store.getPrefs());
       const diff =
         targetFiles.length > 0
           ? await getFilesCombinedDiff(repoRoot, targetFiles, 28 * 1024, rawArgs.stagedOnly === true)
@@ -1008,7 +1040,7 @@ export async function handleToolCall(
         `- 目标文件 (${targetFiles.length})：${targetFiles.join(', ') || '无'}`,
         ...(sharedWarnings.length > 0 ? [`- ⚠️ 多会话共用文件警告：\n  ${sharedWarnings.join('\n  ')}`] : []),
         '',
-        '## 生效的提交规则',
+        rules.source === 'history' ? '## 参考的历史提交' : '## 生效的提交规则',
         rules.rawExcerpt || '(项目未发现 AGENTS.md，默认使用 Conventional Commits 规范)',
         '',
         '## 变更 Diff',
@@ -1120,7 +1152,7 @@ export async function handleToolCall(
           (mode === 'openai' && rawArgs.openaiBaseUrl !== undefined && rawArgs.openaiBaseUrl !== prefs.openaiBaseUrl)) {
         throw new Error('生成设置已在其他面板更改，请刷新后重试');
       }
-      const rules = resolveCommitRules(repoRoot, targetFiles, prefs);
+      const rules = await resolveRulesForRepo(repoRoot, targetFiles, prefs);
       const diff = ctx.selectedDiff ?? await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024, rawArgs.stagedOnly === true);
       const aiRes = await generateAiCommitDraft({
         repoRoot,
@@ -1242,7 +1274,7 @@ export async function handleToolCall(
           ? { ...file, unstaged: false, workTreeStatus: ' ', statusCode: file.indexStatus }
           : file,
       );
-      const rules = resolveCommitRules(repoRoot, Array.from(fileSet), store.getPrefs());
+      const rules = await resolveRulesForRepo(repoRoot, Array.from(fileSet), store.getPrefs());
       const draftMessage = generateRuleBasedDraft(selectedEntries, rules, {
         title: group && !group.isUnassigned ? group.title : undefined,
         userInput: group?.subtitle,

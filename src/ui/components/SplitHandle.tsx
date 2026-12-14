@@ -8,6 +8,7 @@
  * even when it moves over the panes, which is what a real divider does.
  */
 import React, { useCallback, useEffect, useRef } from 'react';
+import { useI18n } from '../i18n';
 import { splitFromPointer, type SplitController } from '../split';
 
 export interface SplitHandleProps {
@@ -21,6 +22,7 @@ export interface SplitHandleProps {
 }
 
 export function SplitHandle({ direction, split, container }: SplitHandleProps) {
+  const { t } = useI18n();
   // The drag reads the container box once at pointerdown; layout does not
   // change mid-drag, and re-reading per move would force a layout each frame.
   const dragRef = useRef<{ rect: DOMRect } | null>(null);
@@ -106,9 +108,9 @@ export function SplitHandle({ direction, split, container }: SplitHandleProps) {
       aria-valuenow={Math.round(split.split)}
       aria-valuemin={30}
       aria-valuemax={75}
-      aria-label={direction === 'row' ? '调整列表与差异的宽度比例' : '调整列表与差异的高度比例'}
+      aria-label={direction === 'row' ? t.split.rowLabel : t.split.columnLabel}
       tabIndex={0}
-      title="拖动调整比例，双击复位"
+      title={t.split.title}
       onPointerDown={onPointerDown}
       onDoubleClick={split.resetSplit}
       onKeyDown={onKeyDown}

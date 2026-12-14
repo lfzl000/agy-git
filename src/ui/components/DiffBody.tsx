@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseDiff } from '../diff';
+import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 
 export function DiffBody({ diffText, loading }: { diffText: string; loading: boolean }) {
+  const { t } = useI18n();
   const rows = useMemo(() => parseDiff(diffText), [diffText]);
   const [folded, setFolded] = useState(new Set<number>());
   const [query, setQuery] = useState('');
@@ -34,8 +36,8 @@ export function DiffBody({ diffText, loading }: { diffText: string; loading: boo
     window.addEventListener('keydown', find);
     return () => window.removeEventListener('keydown', find);
   }, []);
-  if (loading) return <div className="diff-placeholder">正在加载差异…</div>;
-  if (!diffText) return <div className="diff-placeholder">此侧没有差异</div>;
+  if (loading) return <div className="diff-placeholder">{t.diff.loading}</div>;
+  if (!diffText) return <div className="diff-placeholder">{t.diff.empty}</div>;
   return (
     <>
       <div className="diff-search">
@@ -43,8 +45,8 @@ export function DiffBody({ diffText, loading }: { diffText: string; loading: boo
           ref={search}
           className="history-search"
           type="search"
-          placeholder="查找差异"
-          aria-label="查找差异"
+          placeholder={t.diff.searchPlaceholder}
+          aria-label={t.diff.searchPlaceholder}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -60,14 +62,14 @@ export function DiffBody({ diffText, loading }: { diffText: string; loading: boo
         />
         {query && (
           <span role="status">
-            {matches.length ? index + 1 : 0}/{matches.length} 行
+            {t.diff.matchCount(matches.length ? index + 1 : 0, matches.length)}
           </span>
         )}
         <button type="button" className="btn btn-xs" disabled={!matches.length} onClick={() => jump(-1)}>
-          上一个
+          {t.diff.prev}
         </button>
         <button type="button" className="btn btn-xs" disabled={!matches.length} onClick={() => jump(1)}>
-          下一个
+          {t.diff.next}
         </button>
       </div>
       <div className="diff-content" tabIndex={0}>

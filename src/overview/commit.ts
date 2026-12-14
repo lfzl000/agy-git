@@ -7,28 +7,69 @@ import { prepareSelection, type Selection } from './selection.js';
 import { assertNoOperationInProgress, assertPathInsideRepo, commitFiles, getRepoStatus, runGit } from '../shared/git.js';
 import { resolveCommitRules } from '../shared/commit-rules.js';
 import type { PluginStore } from '../shared/store.js';
-import type { CommitDraft } from '../shared/types.js';
+import { normalizeLocale, type CommitDraft, type UiLocale } from '../shared/types.js';
 import { handleToolCall, resolveTargetRepo } from '../server/tools.js';
 
 const busy = new Set<string>();
 
-async function scope(store: PluginStore, repo: string, conversationId: string) {
+function overviewText(locale: UiLocale) {
+  return locale === 'en'
+    ? {
+        conflicts: 'Resolve merge conflicts first',
+        detached: 'HEAD is detached; switch to a branch first',
+        noChanges: 'No committable changes in this session',
+        overlap: (file: string) => `Overlapping edits in ${file}; confirm in the Git panel`,
+        sharedNoHistory: (file: string) => `Shared file ${file} has no line history; confirm in the Git panel`,
+        renameOrPartial: 'Renamed or partially staged files detected; confirm scope in the Git panel',
+        initialOtherStaged: 'Initial commit includes other staged files; confirm scope in the Git panel',
+        specialFile: 'Special files detected; confirm scope in the Git panel',
+        invalidSession: 'Unable to identify the current session',
+        noRepo: 'No Git repository found for this session',
+        repoBusy: 'Generation or commit already in progress for this repository',
+        sessionModeUnsupported: 'Quick commit needs background generation; select Auto or a background model in Git Settings',
+        generating: (branch: string, n: number) => `${branch} · Generating commit message for ${n} ${n === 1 ? 'file' : 'files'}…`,
+        generateFailed: 'Generation failed; please try again',
+        changedDuringRun: 'Session or changes changed during generation; commit cancelled',
+        committing: (branch: string, n: number) => `${branch} · Committing ${n} ${n === 1 ? 'file' : 'files'}…`,
+      }
+    : {
+        conflicts: '请先解决合并冲突',
+        detached: 'HEAD 已游离，请先切换到分支',
+        noChanges: '本会话暂无可提交的改动',
+        overlap: (file: string) => `${file} 有重叠编辑，请在 Git 面板确认`,
+        sharedNoHistory: (file: string) => `共用文件 ${file} 缺少逐行记录，请在 Git 面板确认`,
+        renameOrPartial: '有重命名或部分暂存的文件，请在 Git 面板确认范围',
+        initialOtherStaged: '首次提交含其他暂存文件，请在 Git 面板确认范围',
+        specialFile: '特殊文件请在 Git 面板确认范围',
+        invalidSession: '无法识别当前会话',
+        noRepo: '未找到本会话的 Git 仓库',
+        repoBusy: '此仓库正在生成或提交，请稍候',
+        sessionModeUnsupported: '概览需要后台生成，请在 Git 设置中选择「自动选择」或指定后台模型',
+        generating: (branch: string, n: number) => `${branch} · 正在为 ${n} 个文件生成提交信息…`,
+        generateFailed: '生成失败，请重试',
+        changedDuringRun: '会话或改动已变化，已取消提交',
+        committing: (branch: string, n: number) => `${branch} · 正在提交 ${n} 个文件…`,
+      };
+}
+
+async function scope(store: PluginStore, repo: string, conversationId: string, locale: UiLocale) {
+  const msg = overviewText(locale);
   const status = await getRepoStatus(repo);
-  if (status.hasConflicts) throw new Error('请先解决合并冲突');
-  if (status.isDetached) throw new Error('HEAD 已游离，请先切换到分支');
+  if (status.hasConflicts) throw new Error(msg.conflicts);
+  if (status.isDetached) throw new Error(msg.detached);
   const groups = await store.buildSessionGroups(repo, status.files, conversationId);
   const entries = groups.find(group => group.isCurrent)?.files;
-  if (!entries?.length) throw new Error('本会话暂无可提交的改动');
+  if (!entries?.length) throw new Error(msg.noChanges);
   const selection: Selection = new Map();
   const snapshot = store.getSnapshot(repo);
   const files: string[] = [];
   for (const file of entries) {
     const history = snapshot.files[file.path]?.lines;
     const shared = file.sharedWith.length > 0;
-    if (history?.conflict) throw new Error(`${file.path} 有重叠编辑，请在 Git 面板确认`);
-    if (shared && !history?.tags) throw new Error(`共用文件 ${file.path} 缺少逐行记录，请在 Git 面板确认`);
+    if (history?.conflict) throw new Error(msg.overlap(file.path));
+    if (shared && !history?.tags) throw new Error(msg.sharedNoHistory(file.path));
     if (file.origPath || (file.staged && file.unstaged)) {
-      throw new Error('有重命名或部分暂存的文件，请在 Git 面板确认范围');
+      throw new Error(msg.renameOrPartial);
     }
     if (history?.tags && (shared || history.tags.some(tag => tag !== '=' && tag.slice(1) !== conversationId))) {
       const part = await projectLines(repo, file.path, file.untracked, history, conversationId);
@@ -37,9 +78,9 @@ async function scope(store: PluginStore, repo: string, conversationId: string) {
     }
     files.push(file.path);
   }
-  if (!files.length) throw new Error('本会话暂无可提交的改动');
+  if (!files.length) throw new Error(msg.noChanges);
   if (status.isInitialCommit && groups.some(group => !group.isCurrent && group.files.some(file => file.staged))) {
-    throw new Error('首次提交含其他暂存文件，请在 Git 面板确认范围');
+    throw new Error(msg.initialOtherStaged);
   }
 
   // The prompt's diff is truncated. Check every target, including binary and
@@ -48,7 +89,7 @@ async function scope(store: PluginStore, repo: string, conversationId: string) {
   const stamps = entries.map(file => {
     const { absPath } = assertPathInsideRepo(repo, file.path);
     const stat = fs.lstatSync(absPath, { bigint: true, throwIfNoEntry: false });
-    if (stat && !stat.isFile()) throw new Error('特殊文件请在 Git 面板确认范围');
+    if (stat && !stat.isFile()) throw new Error(msg.specialFile);
     return [file.path, file.indexStatus, file.workTreeStatus, stat?.ctimeNs.toString(), stat?.size.toString()];
   });
   return {
@@ -65,20 +106,24 @@ export async function commitConversation(
   progress: (text: string) => void,
   stillCurrent: () => Promise<boolean>,
 ) {
-  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) throw new Error('无法识别当前会话');
+  const initialLocale = normalizeLocale(store.getPrefs().locale);
+  const initialMsg = overviewText(initialLocale);
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) throw new Error(initialMsg.invalidSession);
   const ctx = { conversationId, skipRemoteLookup: true };
   const repo = await resolveTargetRepo(store, undefined, ctx);
-  if (!repo) throw new Error('未找到本会话的 Git 仓库');
-  if (busy.has(repo)) throw new Error('此仓库正在生成或提交，请稍候');
+  if (!repo) throw new Error(initialMsg.noRepo);
+  if (busy.has(repo)) throw new Error(initialMsg.repoBusy);
   busy.add(repo);
   let tempDir: string | undefined;
   try {
-    const { files, branch, key, head, selection, staged } = await scope(store, repo, conversationId);
     const prefs = store.getPrefs();
+    const locale = normalizeLocale(prefs.locale);
+    const msg = overviewText(locale);
+    const { files, branch, key, head, selection, staged } = await scope(store, repo, conversationId, locale);
     if (prefs.generationMode === 'session') {
-      throw new Error('概览需要后台生成，请在 Git 设置中选择「自动选择」或指定后台模型');
+      throw new Error(msg.sessionModeUnsupported);
     }
-    progress(`${branch} · 正在为 ${files.length} 个文件生成提交信息…`);
+    progress(msg.generating(branch, files.length));
     let prepared;
     if (selection.size) {
       tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-git-index-'));
@@ -92,13 +137,13 @@ export async function commitConversation(
     }, { ...ctx, selectedDiff: prepared?.diff });
     const draft = result.structuredContent?.draft as CommitDraft | undefined;
     if (!result.structuredContent?.ok || !draft?.message.trim() || draft.requestId !== requestId) {
-      throw new Error(result.content[0]?.text || '生成失败，请重试');
+      throw new Error(result.content[0]?.text || msg.generateFailed);
     }
     if (await resolveTargetRepo(store, undefined, ctx) !== repo ||
-        (await scope(store, repo, conversationId)).key !== key || !(await stillCurrent())) {
-      throw new Error('会话或改动已变化，已取消提交');
+        (await scope(store, repo, conversationId, locale)).key !== key || !(await stillCurrent())) {
+      throw new Error(msg.changedDuringRun);
     }
-    progress(`${branch} · 正在提交 ${files.length} 个文件…`);
+    progress(msg.committing(branch, files.length));
     const rules = resolveCommitRules(repo, files, prefs);
     const trailer = prefs.includeSessionTrailer && rules.allowSessionTrailer ? conversationId : undefined;
     if (prepared) {

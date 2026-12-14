@@ -13,6 +13,7 @@ import React, { useMemo, useState } from 'react';
 import type { BranchInfo, CommitLogEntry, CommitSummary, RepoTag, StashEntry } from '../../shared/types';
 import type { PanelMode } from '../layout';
 import { filterHistory, isHistoryFiltered, type HistoryFilter, type RefRow } from '../history';
+import { useI18n } from '../i18n';
 import { ColumnDivider } from './ColumnDivider';
 import { CommitDetail } from './CommitDetail';
 import { HistoryList } from './HistoryList';
@@ -58,6 +59,7 @@ function isMergeCommit(entry: CommitLogEntry | null): boolean {
 type OverviewPane = 'list' | 'detail';
 
 export function OverviewTab(props: OverviewTabProps) {
+  const { t } = useI18n();
   const { mode, entries, filter, selectedHash, summary, selectedRef, busy, hasMore, onLoadMore, loadingMore } =
     props;
 
@@ -72,10 +74,10 @@ export function OverviewTab(props: OverviewTabProps) {
   );
 
   const emptyHint = useMemo(() => {
-    if (entries.length === 0) return '这个引用下还没有提交。';
-    if (filtered.length === 0 && isHistoryFiltered(filter)) return '没有匹配的提交，换个关键词试试。';
-    return '还没有提交。';
-  }, [entries.length, filtered.length, filter]);
+    if (entries.length === 0) return t.overview.noCommitsInRef;
+    if (filtered.length === 0 && isHistoryFiltered(filter)) return t.overview.noMatchingCommits;
+    return t.overview.noCommitsYet;
+  }, [entries.length, filtered.length, filter, t]);
 
   const narrow = mode === 'narrow';
   // The stacked panel is tall and narrow: three columns side by side would each
@@ -160,7 +162,7 @@ export function OverviewTab(props: OverviewTabProps) {
           {narrow && (
             <div className="overview__back">
               <button type="button" className="btn btn-xs" onClick={() => setPane('list')}>
-                ← 返回列表
+                {t.overview.backToList}
               </button>
             </div>
           )}

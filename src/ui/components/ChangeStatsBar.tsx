@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ChangeStats, GitFileEntry } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { formatRelativeTime } from '../time';
 
 export interface ChangeStatsBarProps {
@@ -21,6 +22,7 @@ export interface ChangeStatsBarProps {
  * state chips — a missing stat must not remove the row.
  */
 export function ChangeStatsBar({ files, stats, lastCommitAt, children }: ChangeStatsBarProps) {
+  const { locale, t } = useI18n();
   const staged = files.filter((f) => f.staged && !f.conflicted).length;
   const modified = files.filter((f) => !f.staged && !f.untracked && !f.conflicted).length;
   const untracked = files.filter((f) => f.untracked).length;
@@ -30,52 +32,48 @@ export function ChangeStatsBar({ files, stats, lastCommitAt, children }: ChangeS
   return (
     <div className="stats-bar">
       <div className="stats-bar__chips">
-        <span className="stats-chip stats-chip--count">{files.length} 个文件</span>
+        <span className="stats-chip stats-chip--count">{t.stats.files(files.length)}</span>
 
         {hasLines && (
           <span
             className="stats-chip stats-chip--lines"
-            title={
-              stats!.hasBinary
-                ? '文本文件的行数统计；二进制文件不计入'
-                : '暂存区与工作区两侧的增删行数合计'
-            }
+            title={t.stats.linesTitle(stats!.hasBinary)}
           >
             <span className="stats-add">+{stats!.additions}</span>
             <span className="stats-del">−{stats!.deletions}</span>
-            {stats!.hasBinary && <span className="stats-chip__note">含二进制</span>}
+            {stats!.hasBinary && <span className="stats-chip__note">{t.stats.hasBinary}</span>}
           </span>
         )}
 
         {modified > 0 && (
-          <span className="stats-chip stats-chip--modified">已修改 {modified}</span>
+          <span className="stats-chip stats-chip--modified">{t.stats.modified(modified)}</span>
         )}
-        {staged > 0 && <span className="stats-chip stats-chip--staged">已暂存 {staged}</span>}
+        {staged > 0 && <span className="stats-chip stats-chip--staged">{t.stats.staged(staged)}</span>}
         {untracked > 0 && (
-          <span className="stats-chip stats-chip--untracked">未跟踪 {untracked}</span>
+          <span className="stats-chip stats-chip--untracked">{t.stats.untracked(untracked)}</span>
         )}
         {conflicted > 0 && (
-          <span className="stats-chip stats-chip--conflict">冲突 {conflicted}</span>
+          <span className="stats-chip stats-chip--conflict">{t.stats.conflicted(conflicted)}</span>
         )}
         {stats?.partial && (
           <span
             className="stats-chip__note stats-chip__note--partial"
-            title="未跟踪文件过多或过大，行数只统计了前一部分，实际只会更多"
+            title={t.stats.partialTitle}
           >
-            统计已简化
+            {t.stats.partialNote}
           </span>
         )}
       </div>
 
       <div className="stats-bar__meta" data-order="after-tools">
         {stats?.lastChangeAt && (
-          <span className="stats-time" title="按文件修改时间取最新的一条">
-            最近变更 {formatRelativeTime(stats.lastChangeAt)}
+          <span className="stats-time" title={t.stats.lastChangeTitle}>
+            {t.stats.lastChange(formatRelativeTime(stats.lastChangeAt, undefined, locale))}
           </span>
         )}
         {lastCommitAt && (
-          <span className="stats-time" title="HEAD 提交时间">
-            上次提交 {formatRelativeTime(lastCommitAt)}
+          <span className="stats-time" title={t.stats.lastCommitTitle}>
+            {t.stats.lastCommit(formatRelativeTime(lastCommitAt, undefined, locale))}
           </span>
         )}
       </div>

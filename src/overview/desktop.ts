@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { installButton, type Feedback } from './button.js';
 import { commitConversation } from './commit.js';
 import { PluginStore } from '../shared/store.js';
+import { normalizeLocale } from '../shared/types.js';
 
 interface Target { type: string; title: string; url: string; id: string }
 
@@ -51,21 +52,29 @@ async function attach(socket: WebSocket, store: PluginStore) {
   let feedback: Feedback | undefined;
   let hideAt = 0;
   async function run(id: string) {
+    const locale = normalizeLocale(store.getPrefs().locale);
     const progress = (text: string) => { feedback = { id, state: 'busy', text }; };
-    progress('正在检查改动…');
+    progress(locale === 'en' ? 'Checking changes…' : '正在检查改动…');
     try {
       const result = await commitConversation(store, id, progress,
         async () => await evaluate('agyGit.pending()') === id);
-      feedback = { id, state: 'success', text: `已提交 ${result.shortHash} · ${result.subject}` };
+      feedback = {
+        id,
+        state: 'success',
+        text: locale === 'en'
+          ? `Committed ${result.shortHash} · ${result.subject}`
+          : `已提交 ${result.shortHash} · ${result.subject}`,
+      };
     } catch (error) {
-      const text = error instanceof Error ? error.message : '提交失败';
+      const text = error instanceof Error ? error.message : (locale === 'en' ? 'Commit failed' : '提交失败');
       feedback = { id, state: 'error', text: text.slice(0, 240) };
     }
     hideAt = Date.now() + 15000;
   }
   while (socket.readyState === WebSocket.OPEN) {
     if (feedback?.state !== 'busy' && Date.now() > hideAt) feedback = undefined;
-    const id = await evaluate(`agyGit.tick(${JSON.stringify(feedback)})`);
+    const locale = normalizeLocale(store.getPrefs().locale);
+    const id = await evaluate(`agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)})`);
     if (id && feedback?.state !== 'busy') void run(id);
     await delay(600);
   }

@@ -7,6 +7,7 @@
  * worktree toggle, so this stays a pure view.
  */
 import React from 'react';
+import { useI18n } from '../i18n';
 import { DiffBody } from './DiffBody';
 
 export interface DiffPaneProps {
@@ -31,14 +32,15 @@ export function DiffPane({
   onOpenFile,
   emptyHint,
 }: DiffPaneProps) {
+  const { t } = useI18n();
   return (
-    <section className="diff-pane" aria-label="差异">
+    <section className="diff-pane" aria-label={t.diff.paneLabel}>
       <div className="diff-pane__header">
         {/* With no file open the header names the pane, not the hint: the
             placeholder below already carries the hint, and printing it twice
             in the same 40px reads as a rendering fault. */}
         <span className="diff-title" title={title ?? undefined}>
-          {title ?? '差异'}
+          {title ?? t.diff.paneLabel}
         </span>
         <div className="row-actions">
           {title && canToggleStaged && onToggleStaged && (
@@ -47,12 +49,12 @@ export function DiffPane({
               className="btn btn-xs"
               onClick={() => onToggleStaged(!stagedMode)}
             >
-              {stagedMode ? '工作区侧' : '暂存区侧'}
+              {stagedMode ? t.diff.worktreeSide : t.diff.stagedSide}
             </button>
           )}
           {title && onOpenFile && (
             <button type="button" className="btn btn-xs" onClick={onOpenFile}>
-              打开文件
+              {t.diff.openFile}
             </button>
           )}
         </div>

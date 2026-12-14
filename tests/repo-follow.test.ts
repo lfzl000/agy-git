@@ -6,6 +6,7 @@ import { handleToolCall, resolveTargetRepo } from '../src/server/tools.js';
 import { extractContextFromMeta, lastViewedConversationId } from '../src/server/workspace.js';
 import { runGit } from '../src/shared/git.js';
 import { PluginStore } from '../src/shared/store.js';
+import { getMessages } from '../src/ui/i18n.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -152,7 +153,9 @@ describe('the panel follows the session workspace', () => {
   });
 
   it('shows which repository it followed, and why', () => {
-    expect(HEADER).toMatch(/自动跟随当前会话的工作区/);
+    expect(HEADER).toMatch(/followingWorkspace/);
     expect(HEADER).toMatch(/repo-identity/);
+    expect(getMessages('zh').header.followingWorkspace('/repo')).toMatch(/自动跟随当前会话的工作区/);
+    expect(getMessages('en').header.followingWorkspace('/repo')).toMatch(/Following current session workspace/);
   });
 });

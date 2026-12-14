@@ -1,5 +1,6 @@
 import { Modal } from './Controls';
 import React from 'react';
+import { useI18n } from '../i18n';
 import { DiffBody } from './DiffBody';
 
 export interface DiffDrawerProps {
@@ -23,6 +24,7 @@ export function DiffDrawer({
   onOpenFile,
   onClose,
 }: DiffDrawerProps) {
+  const { t } = useI18n();
   return (
     <Modal drawer label={title} onClose={onClose}>
       <div className="diff-panel" onClick={(e) => e.stopPropagation()}>
@@ -33,16 +35,16 @@ export function DiffDrawer({
           <div className="row-actions">
             {canToggleStaged && onToggleStaged && (
               <button type="button" className="btn btn-xs" onClick={() => onToggleStaged(!stagedMode)}>
-                {stagedMode ? '切到工作区 Diff' : '切到暂存区 Diff'}
+                {stagedMode ? t.diff.switchToWorktree : t.diff.switchToStaged}
               </button>
             )}
             {onOpenFile && (
               <button type="button" className="btn btn-xs" onClick={onOpenFile}>
-                打开文件
+                {t.diff.openFile}
               </button>
             )}
             <button type="button" className="btn btn-xs" onClick={onClose}>
-              关闭
+              {t.common.close}
             </button>
           </div>
         </div>

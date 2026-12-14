@@ -9,6 +9,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CommitLogEntry } from '../../shared/types';
 import { formatAbsoluteTime, formatRelativeTime } from '../time';
+import { useI18n } from '../i18n';
 import { CommitGraph } from './CommitGraph';
 import { graphWidth, layoutGraph, LANE_W, type GraphRow } from '../graph';
 import { EMPTY_HISTORY_FILTER, listAuthors, type HistoryFilter, type HistorySince } from '../history';
@@ -35,12 +36,7 @@ export interface HistoryListProps {
   loadingMore: boolean;
 }
 
-const SINCE_OPTIONS: ReadonlyArray<readonly [HistorySince, string]> = [
-  ['all', '全部时间'],
-  ['today', '今天'],
-  ['week', '最近 7 天'],
-  ['month', '最近 30 天'],
-];
+const SINCE_VALUES: readonly HistorySince[] = ['all', 'today', 'week', 'month'];
 
 function visibleRange(tops: number[], scrollTop: number, height: number, total: number) {
   // Binary search for the first row whose bottom is below the viewport top.
@@ -77,7 +73,14 @@ export function HistoryList({
   onLoadMore,
   loadingMore,
 }: HistoryListProps) {
+  const { locale, t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const sinceLabels: Record<HistorySince, string> = {
+    all: t.history.sinceAll,
+    today: t.history.sinceToday,
+    week: t.history.sinceWeek,
+    month: t.history.sinceMonth,
+  };
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(480);
 
@@ -120,18 +123,18 @@ export function HistoryList({
         <input
           className="history-search"
           type="search"
-          placeholder="搜索提交（消息 / 作者 / 哈希）"
+          placeholder={t.history.searchPlaceholder}
           value={filter.query}
           onChange={(e) => onFilterChange({ ...filter, query: e.target.value })}
-          aria-label="搜索提交"
+          aria-label={t.history.searchLabel}
         />
         <select
           className="history-select"
-          aria-label="按作者筛选"
+          aria-label={t.history.authorFilterLabel}
           value={filter.author}
           onChange={(e) => onFilterChange({ ...filter, author: e.target.value })}
         >
-          <option value="">全部作者</option>
+          <option value="">{t.history.allAuthors}</option>
           {authors.map((author) => (
             <option key={author} value={author}>
               {author}
@@ -140,13 +143,13 @@ export function HistoryList({
         </select>
         <select
           className="history-select"
-          aria-label="按时间筛选"
+          aria-label={t.history.sinceFilterLabel}
           value={filter.since}
           onChange={(e) => onFilterChange({ ...filter, since: e.target.value as HistorySince })}
         >
-          {SINCE_OPTIONS.map(([value, label]) => (
+          {SINCE_VALUES.map((value) => (
             <option key={value} value={value}>
-              {label}
+              {sinceLabels[value]}
             </option>
           ))}
         </select>
@@ -154,10 +157,10 @@ export function HistoryList({
           <button
             type="button"
             className="btn btn-xs btn-ghost"
-            title="清除筛选"
+            title={t.history.clearFilter}
             onClick={() => onFilterChange(EMPTY_HISTORY_FILTER)}
           >
-            清除
+            {t.common.clear}
           </button>
         )}
       </div>
@@ -167,10 +170,10 @@ export function HistoryList({
         ref={scrollRef}
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
         role="listbox"
-        aria-label="提交历史"
+        aria-label={t.history.listLabel}
         tabIndex={0}
       >
-        {!total && <div className="history-empty">{loadingMore || hasMore ? '正在查找提交…' : emptyHint}</div>}
+        {!total && <div className="history-empty">{loadingMore || hasMore ? t.history.searching : emptyHint}</div>}
         <div className="history-spacer" style={{ height: total * COMMIT_ROW_H }}>
           {slice.map((row, i) => {
             const entry = entries[first + i]!;
@@ -210,8 +213,8 @@ export function HistoryList({
                     <span className="commit-row__author" title={entry.author}>
                       {entry.author}
                     </span>
-                    <span className="commit-row__date" title={formatAbsoluteTime(entry.date)}>
-                      {formatRelativeTime(entry.date)}
+                    <span className="commit-row__date" title={formatAbsoluteTime(entry.date, locale)}>
+                      {formatRelativeTime(entry.date, undefined, locale)}
                     </span>
                   </span>
                 </span>
@@ -221,13 +224,13 @@ export function HistoryList({
         </div>
         {active && (
           <div className="history-more">
-            {total} 条匹配 · 已搜索 {allEntries.length} 条{hasMore ? '' : '（全部）'}
+            {t.history.filterSummary(total, allEntries.length, hasMore)}
           </div>
         )}
         {hasMore && (
           <div className="history-more">
             <button type="button" className="btn btn-xs" disabled={busy || loadingMore} onClick={onLoadMore}>
-              {loadingMore ? '加载中…' : active ? '继续搜索更早提交' : '加载更多提交'}
+              {loadingMore ? t.common.loading : active ? t.history.searchOlder : t.history.loadMore}
             </button>
           </div>
         )}

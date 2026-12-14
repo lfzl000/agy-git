@@ -10,7 +10,8 @@
  * entries — never a bare directory prefix, which `git add` would silently
  * expand into a recursive stage).
  */
-import type { GitFileEntry, SessionChangeGroup } from '../shared/types';
+import type { GitFileEntry, SessionChangeGroup, UiLocale } from '../shared/types';
+import { getMessages } from './i18n';
 
 /**
  * The status lists the changes page renders, in display order.
@@ -45,13 +46,6 @@ export interface ChangeGroupInput {
   actions?: 'session' | undefined;
 }
 
-const GROUP_TITLES: Record<ChangeGroupKey, string> = {
-  conflict: '合并冲突',
-  staged: '已暂存的更改',
-  unstaged: '更改',
-  untracked: '未跟踪的更改',
-};
-
 const GROUP_ORDER: ChangeGroupKey[] = ['conflict', 'staged', 'unstaged', 'untracked'];
 
 function statusGroupOf(file: GitFileEntry): ChangeGroupKey {
@@ -68,14 +62,15 @@ function statusGroupOf(file: GitFileEntry): ChangeGroupKey {
  * header on screen at `(0)`: "nothing is staged" is information, and a header
  * that disappears is indistinguishable from a header that was never drawn.
  */
-export function groupChanges(files: readonly GitFileEntry[]): ChangeGroupInput[] {
+export function groupChanges(files: readonly GitFileEntry[], locale: UiLocale = 'zh'): ChangeGroupInput[] {
+  const titles = getMessages(locale).changes.groupTitles;
   const buckets = new Map<ChangeGroupKey, GitFileEntry[]>(
     GROUP_ORDER.map((key) => [key, [] as GitFileEntry[]]),
   );
   for (const file of files) buckets.get(statusGroupOf(file))!.push(file);
   return GROUP_ORDER.map((key) => ({
     key,
-    title: GROUP_TITLES[key],
+    title: titles[key],
     files: buckets.get(key)!.slice().sort((a, b) => a.path.localeCompare(b.path)),
   }));
 }
@@ -87,18 +82,23 @@ export function groupChanges(files: readonly GitFileEntry[]): ChangeGroupInput[]
  * synthetic "unassigned" bucket is not a session and reads better as the status
  * grouping, so callers use `hasSessionAttribution` to choose between the two.
  */
-export function groupSessions(sessions: SessionChangeGroup[]): ChangeGroupInput[] {
+export function groupSessions(sessions: SessionChangeGroup[], locale: UiLocale = 'zh'): ChangeGroupInput[] {
+  const t = getMessages(locale).changes;
   return sessions
     .filter((session) => session.files.length > 0)
-    .map((session) => ({
-      key: `session:${session.conversationId}`,
-      title: session.isCurrent ? `当前会话 · ${session.title}` : session.title,
-      subtitle: session.subtitle,
-      files: session.files.slice().sort((a, b) => a.path.localeCompare(b.path)),
-      current: session.isCurrent,
-      badge: session.isUnassigned ? '未归属' : undefined,
-      actions: session.isUnassigned ? undefined : ('session' as const),
-    }));
+    .map((session) => {
+      const baseTitle = session.isUnassigned ? t.unassignedTitle : session.title;
+      const subtitle = session.isUnassigned ? t.unassignedSubtitle : session.subtitle;
+      return {
+        key: `session:${session.conversationId}`,
+        title: session.isCurrent ? t.currentSessionPrefix(baseTitle) : baseTitle,
+        subtitle,
+        files: session.files.slice().sort((a, b) => a.path.localeCompare(b.path)),
+        current: session.isCurrent,
+        badge: session.isUnassigned ? t.unassignedBadge : undefined,
+        actions: session.isUnassigned ? undefined : ('session' as const),
+      };
+    });
 }
 
 export interface ChangeHeadRow {

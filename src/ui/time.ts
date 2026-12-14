@@ -7,6 +7,9 @@
  * module formats it.
  */
 
+import type { UiLocale } from '../shared/types';
+import { getMessages } from './i18n';
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -19,28 +22,34 @@ function parse(iso: string | undefined): Date | null {
 }
 
 /**
- * Short relative form ("3 分钟前" / "3 min ago"). Falls back to the absolute
+ * Short relative form ("3 分钟前" / "3m ago"). Falls back to the absolute
  * date when the timestamp is missing or unparseable, so a row never renders an
  * empty cell.
  */
-export function formatRelativeTime(iso: string | undefined, now: number = Date.now()): string {
+export function formatRelativeTime(
+  iso: string | undefined,
+  now: number = Date.now(),
+  locale: UiLocale = 'zh',
+): string {
   const date = parse(iso);
   if (!date) return '';
+  const t = getMessages(locale).time;
   const delta = now - date.getTime();
-  if (delta < 0) return date.toLocaleString();
+  if (delta < 0) return date.toLocaleString(t.intlLocale);
 
-  if (delta < MINUTE) return '刚刚';
-  if (delta < HOUR) return `${Math.floor(delta / MINUTE)} 分钟前`;
-  if (delta < DAY) return `${Math.floor(delta / HOUR)} 小时前`;
-  if (delta < WEEK) return `${Math.floor(delta / DAY)} 天前`;
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
+  if (delta < MINUTE) return t.justNow;
+  if (delta < HOUR) return t.minutesAgo(Math.floor(delta / MINUTE));
+  if (delta < DAY) return t.hoursAgo(Math.floor(delta / HOUR));
+  if (delta < WEEK) return t.daysAgo(Math.floor(delta / DAY));
+  return new Intl.DateTimeFormat(t.intlLocale, { dateStyle: 'medium' }).format(date);
 }
 
 /** Full local timestamp for the hover title of a relative cell. */
-export function formatAbsoluteTime(iso: string | undefined): string {
+export function formatAbsoluteTime(iso: string | undefined, locale: UiLocale = 'zh'): string {
   const date = parse(iso);
   if (!date) return '';
-  return new Intl.DateTimeFormat(undefined, {
+  const t = getMessages(locale).time;
+  return new Intl.DateTimeFormat(t.intlLocale, {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date);

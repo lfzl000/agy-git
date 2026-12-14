@@ -10,6 +10,7 @@ import {
   type ChangeGroupInput,
   type ChangeViewMode,
 } from '../changes-tree';
+import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 
 export interface ChangeListProps {
@@ -64,6 +65,7 @@ export function ChangeList({
   onToggleDirCollapse,
   emptyHint,
 }: ChangeListProps) {
+  const { t } = useI18n();
   const rows = useMemo(
     () => buildChangeRows(groups, { collapsedGroups, collapsedDirs, view }),
     [groups, collapsedGroups, collapsedDirs, view],
@@ -71,7 +73,7 @@ export function ChangeList({
 
   const total = groups.reduce((sum, group) => sum + group.files.length, 0);
   if (total === 0) {
-    return <div className="empty-state">{emptyHint ?? '当前没有任何变更文件。'}</div>;
+    return <div className="empty-state">{emptyHint ?? t.changes.empty}</div>;
   }
 
   return (
@@ -79,7 +81,7 @@ export function ChangeList({
     // between treeitems and a roving tabindex, none of which is implemented
     // here. Claiming it would make a screen reader announce an interaction
     // model that does not work; a labelled list plus real buttons is honest.
-    <div className="change-list" aria-label="变更文件">
+    <div className="change-list" aria-label={t.changes.listLabel}>
       {rows.map((row) => {
         if (row.kind === 'head') {
           const state = groupSelectionState(row.files, selectedFiles);
@@ -88,8 +90,8 @@ export function ChangeList({
               <button
                 type="button"
                 className="change-head__fold"
-                title={row.collapsed ? '展开分组' : '折叠分组'}
-                aria-label={row.collapsed ? '展开分组' : '折叠分组'}
+                title={row.collapsed ? t.changes.expandGroup : t.changes.collapseGroup}
+                aria-label={row.collapsed ? t.changes.expandGroup : t.changes.collapseGroup}
                 onClick={() => onToggleGroupCollapse(row.group)}
               >
                 <Icon name={row.collapsed ? 'chevron-right' : 'chevron-down'} className="icon--inline" />
@@ -97,7 +99,7 @@ export function ChangeList({
               <Checkbox
                 checked={state === 'all'}
                 mixed={state === 'some'}
-                label={`${row.title}：全选`}
+                label={t.changes.selectAllGroup(row.title)}
                 disabled={busy || row.files.length === 0}
                 onChange={() => onToggleGroup(row.files, state !== 'all')}
               />
@@ -109,33 +111,33 @@ export function ChangeList({
 
               <div className="change-head__actions">
                 {row.actions === 'session' && onSelectOnlySession && onDraftForSession && onStageGroup && (
-                  <MoreActions label={row.title + '的操作'} disabled={busy}>
+                  <MoreActions label={t.changes.groupActions(row.title)} disabled={busy}>
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
                       disabled={busy}
-                      title="只勾选此分组的文件"
+                      title={t.changes.selectOnlyTitle}
                       onClick={() => onSelectOnlySession(row.group)}
                     >
-                      仅选此组
+                      {t.changes.selectOnly}
                     </button>
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
                       disabled={busy}
-                      title="勾选并按当前规则生成草稿"
+                      title={t.changes.draftGroupTitle}
                       onClick={() => onDraftForSession(row.group)}
                     >
-                      生成本组草稿
+                      {t.changes.draftGroup}
                     </button>
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
                       disabled={busy}
-                      title="暂存此分组的全部文件"
+                      title={t.changes.stageGroupTitle}
                       onClick={() => onStageGroup(row.group)}
                     >
-                      暂存此组
+                      {t.changes.stageGroup}
                     </button>
                   </MoreActions>
                 )}
@@ -152,8 +154,8 @@ export function ChangeList({
               <button
                 type="button"
                 className="change-dir__fold"
-                title={row.collapsed ? '展开目录' : '折叠目录'}
-                aria-label={row.collapsed ? '展开目录' : '折叠目录'}
+                title={row.collapsed ? t.changes.expandDir : t.changes.collapseDir}
+                aria-label={row.collapsed ? t.changes.expandDir : t.changes.collapseDir}
                 onClick={() => onToggleDirCollapse(key)}
               >
                 <Icon name={row.collapsed ? 'chevron-right' : 'chevron-down'} className="icon--inline" />
@@ -161,7 +163,7 @@ export function ChangeList({
               <Checkbox
                 checked={state === 'all'}
                 mixed={state === 'some'}
-                label={`${row.name}：全选该目录下的变更`}
+                label={t.changes.selectAllDir(row.name)}
                 disabled={busy}
                 onChange={() => onToggleDir(row.files, state !== 'all')}
               />
@@ -175,8 +177,8 @@ export function ChangeList({
                   type="button"
                   className="tool-btn tool-btn--sm"
                   disabled={busy || !row.files.some((f) => f.unstaged || f.untracked)}
-                  title={`暂存 ${row.path} 下的 ${row.files.length} 个变更文件`}
-                  aria-label="暂存此目录的变更"
+                  title={t.changes.stageDirTitle(row.path, row.files.length)}
+                  aria-label={t.changes.stageDirLabel}
                   onClick={() =>
                     onStageDirectory(row.files.filter((f) => f.unstaged || f.untracked).map((f) => f.path))
                   }
@@ -205,7 +207,7 @@ export function ChangeList({
             >
               <Checkbox
                 checked={isChecked}
-                label={`勾选 ${file.path}`}
+                label={t.changes.selectFile(file.path)}
                 disabled={busy}
                 onChange={() => onToggleFile(file.path)}
               />
@@ -217,7 +219,7 @@ export function ChangeList({
                 className="change-row__path"
                 aria-current={activePath === file.path}
                 onClick={() => onViewDiff(file)}
-                title={`查看差异：${file.path}`}
+                title={t.changes.viewDiff(file.path)}
               >
                 <span className="change-row__name">{file.path.split('/').slice(-1)[0]}</span>
                 {/* The tree already shows the directory, so repeating it in
@@ -228,10 +230,12 @@ export function ChangeList({
                 )}
               </button>
               {file.staged && (
-                <span className="stats-chip stats-chip--staged">{file.unstaged ? '部分暂存' : '已暂存'}</span>
+                <span className="stats-chip stats-chip--staged">
+                  {file.unstaged ? t.changes.partialStaged : t.changes.staged}
+                </span>
               )}
               {file.origPath && (
-                <span className="change-row__from" title={`原路径：${file.origPath}`}>
+                <span className="change-row__from" title={t.changes.origPath(file.origPath)}>
                   ← {file.origPath}
                 </span>
               )}
@@ -241,8 +245,8 @@ export function ChangeList({
                   type="button"
                   className="tool-btn tool-btn--sm"
                   disabled={busy}
-                  title="打开文件"
-                  aria-label="打开文件"
+                  title={t.changes.openFile}
+                  aria-label={t.changes.openFile}
                   onClick={() => onOpenFile(file.path)}
                 >
                   <Icon name="document" />
@@ -251,8 +255,8 @@ export function ChangeList({
                   type="button"
                   className="tool-btn tool-btn--sm"
                   disabled={busy}
-                  title={canUnstage ? '取消暂存' : '暂存此文件'}
-                  aria-label={canUnstage ? '取消暂存' : '暂存此文件'}
+                  title={canUnstage ? t.changes.unstageFile : t.changes.stageFile}
+                  aria-label={canUnstage ? t.changes.unstageFile : t.changes.stageFile}
                   onClick={() => (canUnstage ? onUnstageFile(file.path) : onStageFile(file.path))}
                 >
                   <Icon name={canUnstage ? 'minus' : 'plus'} />
@@ -261,8 +265,8 @@ export function ChangeList({
                   type="button"
                   className="tool-btn tool-btn--sm tool-btn--danger"
                   disabled={busy || !(file.unstaged || file.untracked)}
-                  title="放弃工作区这一侧的改动（暂存区快照保留）"
-                  aria-label="放弃工作区修改"
+                  title={t.changes.discardFileTitle}
+                  aria-label={t.changes.discardFileLabel}
                   onClick={() => onDiscardFile(file.path)}
                 >
                   <Icon name="discard" />

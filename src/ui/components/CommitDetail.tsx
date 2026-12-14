@@ -7,6 +7,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import type { CommitLogEntry, CommitSummary } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { formatAbsoluteTime, formatRelativeTime } from '../time';
 import { Icon, IconLabel } from './Icon';
 import {
@@ -52,6 +53,7 @@ export function CommitDetail({
   isMerge,
   busy,
 }: CommitDetailProps) {
+  const { locale, t } = useI18n();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
   // Collapse state is per commit: switching commits must not inherit the
@@ -70,7 +72,7 @@ export function CommitDetail({
   const allExpanded = collapsed.size === 0;
 
   if (!entry) {
-    return <div className="commit-detail commit-detail--empty">选择左侧的一次提交查看改动</div>;
+    return <div className="commit-detail commit-detail--empty">{t.commitDetail.empty}</div>;
   }
 
   const toggleDir = (path: string) => {
@@ -87,7 +89,7 @@ export function CommitDetail({
       <div className="commit-detail__files">
         <div className="commit-detail__summary">
           <span className="commit-detail__count">
-            {summary ? `${summary.files.length} 个文件` : '加载中…'}
+            {summary ? t.stats.files(summary.files.length) : t.common.loading}
           </span>
           {summary && summary.additions > 0 && (
             <span className="commit-detail__add">+{summary.additions}</span>
@@ -95,7 +97,7 @@ export function CommitDetail({
           {summary && summary.deletions > 0 && (
             <span className="commit-detail__del">−{summary.deletions}</span>
           )}
-          {summary?.hasBinary && <span className="commit-detail__note">含二进制</span>}
+          {summary?.hasBinary && <span className="commit-detail__note">{t.stats.hasBinary}</span>}
           {summary && summary.files.length > 0 && (
             <div className="commit-detail__tools">
               <button
@@ -103,18 +105,18 @@ export function CommitDetail({
                 className="btn btn-xs btn-ghost"
                 onClick={() => setCollapsed(allExpanded ? new Set(dirs) : new Set())}
               >
-                {allExpanded ? '全部收起' : '展开全部'}
+                {allExpanded ? t.commitDetail.collapseAll : t.commitDetail.expandAll}
               </button>
             </div>
           )}
         </div>
 
         {summaryLoading && rows.length === 0 && (
-          <div className="commit-detail__hint">正在读取文件列表…</div>
+          <div className="commit-detail__hint">{t.commitDetail.loadingFiles}</div>
         )}
         {summaryError && <div className="commit-detail__error">{summaryError}</div>}
         {!summaryLoading && !summaryError && summary && summary.files.length === 0 && (
-          <div className="commit-detail__hint">该提交没有文件变更。</div>
+          <div className="commit-detail__hint">{t.commitDetail.noFiles}</div>
         )}
 
         {rows.map((row) => {
@@ -150,14 +152,14 @@ export function CommitDetail({
               <span className={commitStatusClass(file.status)}>{file.status}</span>
               <span className="file-tree-row__name">{row.name}</span>
               <span className="file-tree-row__count">
-                {formatLineCounts(file.additions, file.deletions)}
+                {formatLineCounts(file.additions, file.deletions, locale)}
               </span>
             </button>
           );
         })}
 
         {summary?.truncated && (
-          <div className="commit-detail__hint">文件列表已截断，只显示前 {summary.files.length} 个。</div>
+          <div className="commit-detail__hint">{t.commitDetail.truncated(summary.files.length)}</div>
         )}
       </div>
 
@@ -170,40 +172,40 @@ export function CommitDetail({
             disabled={busy || isMerge}
             title={
               isMerge
-                ? '这是合并提交，还原需要指定主线分支，请在终端执行 git revert -m 1'
-                : (actionHint ?? '新建一个撤销此提交的提交（不改写历史）')
+                ? t.commitDetail.revertMergeTitle
+                : (actionHint ?? t.commitDetail.revertTitle)
             }
             onClick={onRevert}
           >
-            <IconLabel name="revert">还原此提交</IconLabel>
+            <IconLabel name="revert">{t.commitDetail.revertBtn}</IconLabel>
           </button>
           <button
             type="button"
             className="btn btn-xs"
             disabled={busy}
-            title={actionHint ?? '把当前分支移到这个提交（可选择保留或丢弃未提交改动）'}
+            title={actionHint ?? t.commitDetail.resetTitle}
             onClick={onReset}
           >
-            <IconLabel name="reset">重置到此</IconLabel>
+            <IconLabel name="reset">{t.commitDetail.resetBtn}</IconLabel>
           </button>
           <button
             type="button"
             className="btn btn-xs"
             disabled={busy}
-            title={actionHint ?? '在这个提交上创建标签'}
+            title={actionHint ?? t.commitDetail.tagTitle}
             onClick={onCreateTag}
           >
-            <IconLabel name="tag">创建标签</IconLabel>
+            <IconLabel name="tag">{t.commitDetail.tagBtn}</IconLabel>
           </button>
         </div>
 
         <div className="commit-detail__meta">
           <span className="commit-row__hash">{entry.shortHash}</span>
           <span>{entry.author}</span>
-          <span title={formatAbsoluteTime(entry.date)}>{formatRelativeTime(entry.date)}</span>
+          <span title={formatAbsoluteTime(entry.date, locale)}>{formatRelativeTime(entry.date, undefined, locale)}</span>
           {entry.sessionId && (
             <span className="ref-chip" title={`Antigravity-Session: ${entry.sessionId}`}>
-              会话 {entry.sessionId.slice(0, 8)}
+              {t.commitDetail.sessionChip(entry.sessionId.slice(0, 8))}
             </span>
           )}
         </div>

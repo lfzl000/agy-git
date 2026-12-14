@@ -1,6 +1,7 @@
 // Filter loaded pages locally. The overview fetches additional pages for
 // unmatched queries and exposes a continuation button for partial results.
-import type { CommitLogEntry } from '../shared/types';
+import type { CommitLogEntry, UiLocale } from '../shared/types';
+import { getMessages } from './i18n';
 
 export const HISTORY_PAGE_SIZE = 60;
 
@@ -106,10 +107,14 @@ export interface RefGroup {
  * a fresh clone), remote branches and tags only when they exist — an empty
  * "标签 (0)" header is noise in a narrow sidebar.
  */
-export function buildRefGroups(input: {
-  branches: readonly { name: string; current: boolean; remote: boolean; lastCommitSubject?: string }[];
-  tags: readonly { name: string; subject?: string }[];
-}): RefGroup[] {
+export function buildRefGroups(
+  input: {
+    branches: readonly { name: string; current: boolean; remote: boolean; lastCommitSubject?: string }[];
+    tags: readonly { name: string; subject?: string }[];
+  },
+  locale: UiLocale = 'zh',
+): RefGroup[] {
+  const t = getMessages(locale).refs;
   const local: RefRow[] = [];
   const remote: RefRow[] = [];
   const sortedBranches = input.branches.slice().sort((a, b) => {
@@ -126,12 +131,12 @@ export function buildRefGroups(input: {
     (branch.remote ? remote : local).push(row);
   }
 
-  const groups: RefGroup[] = [{ id: 'local', title: '本地', rows: local }];
-  if (remote.length > 0) groups.push({ id: 'remote', title: '远程', rows: remote });
+  const groups: RefGroup[] = [{ id: 'local', title: t.local, rows: local }];
+  if (remote.length > 0) groups.push({ id: 'remote', title: t.remote, rows: remote });
   if (input.tags.length > 0) {
     groups.push({
       id: 'tags',
-      title: '标签',
+      title: t.tags,
       rows: input.tags.map((tag) => ({
         name: tag.name,
         kind: 'tag' as const,

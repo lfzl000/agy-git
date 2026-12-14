@@ -67,7 +67,7 @@ export interface CommitFormatSpec {
   noTrailingPeriod?: boolean;
 }
 
-export const COMMIT_RULE_SOURCES = ['global', 'project', 'default'] as const;
+export const COMMIT_RULE_SOURCES = ['global', 'project', 'history', 'default'] as const;
 export type CommitRuleSource = (typeof COMMIT_RULE_SOURCES)[number];
 
 export interface CommitRuleInfo {
@@ -193,6 +193,13 @@ export interface ChangeStats {
 export const GENERATION_MODES = ['auto', 'session', 'cli', 'openai'] as const;
 export type GenerationMode = (typeof GENERATION_MODES)[number];
 
+export const UI_LOCALES = ['zh', 'en'] as const;
+export type UiLocale = (typeof UI_LOCALES)[number];
+
+export function normalizeLocale(raw: unknown): UiLocale {
+  return raw === 'en' ? 'en' : 'zh';
+}
+
 export interface GenerationSettings {
   generationMode?: GenerationMode;
   cliModel?: string;
@@ -201,6 +208,7 @@ export interface GenerationSettings {
 }
 
 export interface UserPrefs extends GenerationSettings {
+  locale?: UiLocale;
   hasOpenaiKey?: boolean;
   lastSelectedRepo?: string;
   includeSessionTrailer: boolean;
@@ -271,6 +279,7 @@ export interface PanelData {
   sessions: SessionChangeGroup[];
   commitRules: CommitRuleInfo | null;
   projectRules?: CommitRuleInfo;
+  historyRules?: CommitRuleInfo;
   draft: CommitDraft | null;
   branches: BranchInfo[];
   stashes: StashEntry[];

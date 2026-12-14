@@ -6,7 +6,8 @@
  * in an IDE does. Kept pure and separate from the component: the ordering rules
  * are the part worth testing.
  */
-import type { CommitFileEntry } from '../shared/types';
+import type { CommitFileEntry, UiLocale } from '../shared/types';
+import { getMessages } from './i18n';
 
 export type CommitTreeNodeKind = 'dir' | 'file';
 
@@ -133,8 +134,12 @@ export function allTreeDirs(files: readonly CommitFileEntry[]): string[] {
 }
 
 /** `+N −M` label; a binary-only entry has no line counts to show. */
-export function formatLineCounts(additions: number | null, deletions: number | null): string {
-  if (additions === null) return '二进制';
+export function formatLineCounts(
+  additions: number | null,
+  deletions: number | null,
+  locale: UiLocale = 'zh',
+): string {
+  if (additions === null) return getMessages(locale).commitDetail.binary;
   const parts: string[] = [];
   if (additions > 0) parts.push(`+${additions}`);
   if (deletions !== null && deletions > 0) parts.push(`−${deletions}`);

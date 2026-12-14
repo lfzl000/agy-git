@@ -10,6 +10,7 @@
 import React, { useState } from 'react';
 import type { BranchInfo, RepoTag } from '../../shared/types';
 import { buildRefGroups, refKeyOf, type RefGroup, type RefRow } from '../history';
+import { useI18n } from '../i18n';
 import { Icon, IconLabel } from './Icon';
 
 export interface RefColumnProps {
@@ -46,11 +47,12 @@ export function RefColumn({
   onCreateBranch,
   onOpenStashes,
 }: RefColumnProps) {
+  const { locale, t } = useI18n();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
 
-  const groups: RefGroup[] = buildRefGroups({ branches, tags });
+  const groups: RefGroup[] = buildRefGroups({ branches, tags }, locale);
 
   const toggleGroup = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -67,12 +69,12 @@ export function RefColumn({
   return (
     <div className="ref-column">
       <div className="ref-column__head">
-        <span className="ref-column__title">全部分支</span>
+        <span className="ref-column__title">{t.refs.allBranches}</span>
         <button
           type="button"
           className="btn btn-xs btn-ghost"
-          title="新建分支并切换"
-          aria-label="新建分支并切换"
+          title={t.refs.newBranchTitle}
+          aria-label={t.refs.newBranchTitle}
           disabled={busy}
           onClick={() => setCreating((v) => !v)}
         >
@@ -84,7 +86,7 @@ export function RefColumn({
         <form className="inline-form ref-column__create" onSubmit={submitNew}>
           <input
             className="text-input"
-            placeholder="feat/新分支"
+            placeholder={t.refs.newBranchPlaceholder}
             value={newName}
             disabled={busy}
             autoFocus
@@ -97,7 +99,7 @@ export function RefColumn({
             }}
           />
           <button className="btn btn-xs btn-primary" type="submit" disabled={busy || !newName.trim()}>
-            建
+            {t.refs.createShort}
           </button>
         </form>
       )}
@@ -125,7 +127,7 @@ export function RefColumn({
                 <span className="ref-group__count">({group.rows.length})</span>
               </button>
               {!isCollapsed && group.rows.length === 0 && (
-                <div className="ref-group__empty">暂无</div>
+                <div className="ref-group__empty">{t.refs.empty}</div>
               )}
               {!isCollapsed &&
                 group.rows.map((row) => {
@@ -146,7 +148,7 @@ export function RefColumn({
                         className="ref-row__main"
                         onClick={() => onFollowRef(selectedRef === key ? null : row)}
                         title={
-                          selectedRef === key ? '回到跟随当前 HEAD' : `只看 ${row.name} 的历史`
+                          selectedRef === key ? t.refs.followHead : t.refs.followRef(row.name)
                         }
                       >
                         <RefGlyph kind={row.kind} />
@@ -158,10 +160,10 @@ export function RefColumn({
                           type="button"
                           className="btn btn-xs btn-ghost ref-row__action"
                           disabled={busy}
-                          title={`切到分支 ${row.name}`}
+                          title={t.refs.checkoutTitle(row.name)}
                           onClick={() => onCheckout(row.name)}
                         >
-                          切换
+                          {t.refs.checkout}
                         </button>
                       )}
                     </div>
@@ -176,9 +178,9 @@ export function RefColumn({
         type="button"
         className="ref-column__foot"
         onClick={onOpenStashes}
-        title="查看与管理 Stash"
+        title={t.refs.stashesTitle}
       >
-        <IconLabel name="stash">暂存栈</IconLabel>
+        <IconLabel name="stash">{t.refs.stashes}</IconLabel>
         <span className="ref-group__count">({stashes})</span>
       </button>
     </div>

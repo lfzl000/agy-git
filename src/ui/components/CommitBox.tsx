@@ -1,7 +1,8 @@
 import { MoreActions } from './Controls';
 import React from 'react';
-import { generationLabels } from '../generation';
+import { getGenerationLabels } from '../generation';
 import type { CommitRuleInfo, GenerationMode } from '../../shared/types';
+import { useI18n } from '../i18n';
 import { Icon, IconLabel } from './Icon';
 
 export interface CommitBoxProps {
@@ -65,6 +66,7 @@ export function CommitBox({
   canCommit,
   canAmend,
 }: CommitBoxProps) {
+  const { locale, t } = useI18n();
   const [collapsed, setCollapsed] = React.useState(false);
   const count = stagedOnly ? stagedCount : selectedCount;
   const firstLineLen = (message.split(/\r?\n/)[0] ?? '').length;
@@ -74,26 +76,28 @@ export function CommitBox({
   // The label states what a click will actually do, in that order of priority:
   // generating and committing is not the same action as committing text that is
   // already there, and neither is possible with nothing to commit.
-  const generator = generationLabels[generationMode];
+  const generator = getGenerationLabels(locale)[generationMode];
   const primaryLabel = aiGenerating
     ? autoCommitting
-      ? '生成并提交中…'
-      : '生成草稿中…'
+      ? t.commitBox.generatingAndCommitting
+      : t.commitBox.generatingDraft
     : !canCommit
       ? staleDraft
-        ? '请确认草稿范围'
+        ? t.commitBox.confirmDraftScope
         : count
-          ? '请先解决冲突'
-          : '暂无可提交文件'
+          ? t.commitBox.resolveConflictsFirst
+          : t.commitBox.nothingToCommit
       : isMessageEmpty
-        ? `生成并提交 (${count})`
+        ? t.commitBox.generateAndCommit(count)
         : commitModeLabel;
 
   const primaryTitle = staleDraft
-    ? '请重新生成或编辑草稿以确认当前范围'
+    ? t.commitBox.staleDraftTitle
     : !canCommit
-      ? '请先选择文件并解决冲突'
-      : commitModeLabel + (isMessageEmpty ? `，使用「${generator}」生成提交信息后自动提交` : '（⌘/Ctrl + Enter 提交）');
+      ? t.commitBox.cannotCommitTitle
+      : isMessageEmpty
+        ? t.commitBox.autoCommitTitle(commitModeLabel, generator)
+        : t.commitBox.commitShortcutTitle(commitModeLabel);
 
   return (
     <section className="commit-card">
@@ -102,25 +106,25 @@ export function CommitBox({
           type="button"
           className="btn btn-xs btn-ghost"
           aria-expanded={!collapsed}
-          aria-label={collapsed ? '展开提交框' : '折叠提交框'}
+          aria-label={collapsed ? t.commitBox.expand : t.commitBox.collapse}
           onClick={() => setCollapsed(!collapsed)}
         >
           <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
-          提交
+          {t.commitBox.heading}
         </button>
         <select
           className="history-select"
-          aria-label="提交和草稿范围"
+          aria-label={t.commitBox.scopeLabel}
           disabled={busy || aiGenerating}
           value={stagedOnly ? 'staged' : 'selected'}
           onChange={(e) => onChangeScope(e.target.value === 'staged' ? 'staged' : 'selected')}
         >
-          <option value="selected">所选文件 ({selectedCount})</option>
-          <option value="staged">已暂存 ({stagedCount})</option>
+          <option value="selected">{t.commitBox.scopeSelected(selectedCount)}</option>
+          <option value="staged">{t.commitBox.scopeStaged(stagedCount)}</option>
         </select>
         {aiGenerating && (
           <button className="btn btn-xs" type="button" onClick={onCancelGeneration}>
-            取消生成
+            {t.commitBox.cancelGeneration}
           </button>
         )}
         {!collapsed && !aiGenerating && (
@@ -130,15 +134,15 @@ export function CommitBox({
                 type="button"
                 className="btn btn-xs btn-ghost"
                 disabled={busy || aiGenerating}
-                title="清空提交信息与草稿"
+                title={t.commitBox.clearTitle}
                 onClick={onClear}
               >
-                清空
+                {t.commitBox.clear}
               </button>
             )}
             <span
               className={`char-count ${firstLineLen > 72 ? 'warn' : ''}`}
-              title="首行字符数（建议不超过 72）"
+              title={t.commitBox.charCountTitle}
             >
               {firstLineLen}/72
             </span>
@@ -149,7 +153,7 @@ export function CommitBox({
         <>
           <textarea
             className="commit-textarea"
-            placeholder="提交信息（⌘Enter 提交，留空自动生成）"
+            placeholder={t.commitBox.placeholder}
             value={message}
             disabled={busy || aiGenerating}
             onChange={(e) => onChangeMessage(e.target.value)}
@@ -162,32 +166,32 @@ export function CommitBox({
           />
 
           <div className="commit-actions">
-            <label className="checkbox-label" title={trailerForbidden ? '全局规则禁用了溯源标记' : undefined}>
+            <label className="checkbox-label" title={trailerForbidden ? t.commitBox.trailerForbiddenTitle : undefined}>
               <input
                 type="checkbox"
                 checked={includeTrailer && !trailerForbidden}
                 disabled={busy || aiGenerating || trailerForbidden}
                 onChange={(e) => onToggleTrailer(e.target.checked)}
               />
-              <span>溯源标记</span>
+              <span>{t.commitBox.trailerLabel}</span>
             </label>
 
             {onAmendCommit && (
-              <MoreActions label="更多提交操作" disabled={busy || aiGenerating}>
+              <MoreActions label={t.commitBox.moreActions} disabled={busy || aiGenerating}>
                 <button
                   type="button"
                   className="btn btn-xs btn-ghost"
                   disabled={busy || aiGenerating || !canCommit || !canAmend || isMessageEmpty}
                   title={
                     !canAmend
-                      ? '当前分支还没有任何提交，无法修正'
+                      ? t.commitBox.amendNoCommitTitle
                       : isMessageEmpty
-                        ? '修正上一次提交需要填写新的提交信息（会替换原信息）'
-                        : '把提交框的内容并入上一次提交（git commit --amend）'
+                        ? t.commitBox.amendNeedMessageTitle
+                        : t.commitBox.amendTitle
                   }
                   onClick={onAmendCommit}
                 >
-                  <IconLabel name="check">修正上次提交</IconLabel>
+                  <IconLabel name="check">{t.commitBox.amendLabel}</IconLabel>
                 </button>
               </MoreActions>
             )}
@@ -199,19 +203,19 @@ export function CommitBox({
                 type="button"
                 className="btn btn-xs btn-ghost"
                 disabled={busy || aiGenerating || !count}
-                title="根据当前提交规则与会话上下文即时生成本地草稿"
+                title={t.commitBox.fastDraftTitle}
                 onClick={onFastDraft}
               >
-                <IconLabel name="zap">快速草稿</IconLabel>
+                <IconLabel name="zap">{t.commitBox.fastDraft}</IconLabel>
               </button>
               <button
                 type="button"
                 className="btn btn-xs btn-ghost"
                 disabled={busy || aiGenerating || !count}
-                title={`使用「${generator}」生成并回填草稿，不自动提交`}
+                title={t.commitBox.aiDraftTitle(generator)}
                 onClick={onAiGenerate}
               >
-                <IconLabel name="sparkle">AI 生成</IconLabel>
+                <IconLabel name="sparkle">{t.commitBox.aiDraft}</IconLabel>
               </button>
             </div>
 

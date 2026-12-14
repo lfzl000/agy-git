@@ -2,6 +2,7 @@ import { MoreActions } from './Controls';
 import React from 'react';
 import { Icon } from './Icon';
 import type { ChangeViewMode } from '../changes-tree';
+import { useI18n } from '../i18n';
 
 export interface ChangeToolbarProps {
   busy: boolean;
@@ -41,18 +42,19 @@ export function ChangeToolbar({
   onPickView,
   onUnstagePicked,
 }: ChangeToolbarProps) {
+  const { t } = useI18n();
   const nextView: ChangeViewMode = view === 'tree' ? 'flat' : 'tree';
-  const viewLabel = view === 'tree' ? '切换为平铺视图' : '切换为目录树视图';
+  const viewLabel = view === 'tree' ? t.toolbar.switchToFlat : t.toolbar.switchToTree;
 
   return (
-    <div className="change-toolbar" role="group" aria-label="变更操作">
+    <div className="change-toolbar" role="group" aria-label={t.toolbar.ariaLabel}>
       <button
         type="button"
         className="btn btn-xs btn-ghost"
         disabled={busy || !stageTargets.length}
         onClick={onStagePicked}
       >
-        暂存{stageTargets.length > 0 ? ` (${stageTargets.length})` : ''}
+        {t.toolbar.stage(stageTargets.length)}
       </button>
       <button
         type="button"
@@ -60,14 +62,14 @@ export function ChangeToolbar({
         disabled={busy || !unstageTargets.length}
         onClick={onUnstagePicked}
       >
-        取消暂存{unstageTargets.length > 0 ? ` (${unstageTargets.length})` : ''}
+        {t.toolbar.unstage(unstageTargets.length)}
       </button>
-      <MoreActions label="更多变更操作" disabled={busy}>
+      <MoreActions label={t.toolbar.moreActions} disabled={busy}>
         <button type="button" className="btn btn-xs" disabled={busy || !hasDiscardable} onClick={onStageAll}>
-          暂存全部更改
+          {t.toolbar.stageAll}
         </button>
         <button type="button" className="btn btn-xs" disabled={busy || !hasStaged} onClick={onUnstageAll}>
-          全部取消暂存
+          {t.toolbar.unstageAll}
         </button>
         <button
           type="button"
@@ -75,7 +77,7 @@ export function ChangeToolbar({
           disabled={busy || !discardTargets.length}
           onClick={onDiscardPicked}
         >
-          放弃所选工作区改动 ({discardTargets.length})
+          {t.toolbar.discardPicked(discardTargets.length)}
         </button>
         <button
           type="button"
@@ -83,7 +85,7 @@ export function ChangeToolbar({
           disabled={busy || !hasDiscardable}
           onClick={onDiscardAll}
         >
-          放弃全部工作区改动
+          {t.toolbar.discardAll}
         </button>
       </MoreActions>
       <div className="change-toolbar__spacer" />

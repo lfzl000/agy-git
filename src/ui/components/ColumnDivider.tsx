@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '../i18n';
 
 export function ColumnDivider({
   side,
@@ -9,6 +10,7 @@ export function ColumnDivider({
   width: number;
   setWidth: (px: number) => void;
 }) {
+  const { t } = useI18n();
   const left = side === 'left';
   const min = left ? 136 : 242;
   const max = left ? 310 : 500;
@@ -19,11 +21,11 @@ export function ColumnDivider({
       aria-orientation="vertical"
       tabIndex={0}
       className="split-handle split-handle--row"
-      aria-label={left ? '调整分支栏宽度' : '调整详情栏宽度'}
+      aria-label={left ? t.split.leftColumnLabel : t.split.rightColumnLabel}
       aria-valuemin={min}
       aria-valuemax={max}
       aria-valuenow={width}
-      title="拖动调整宽度，双击复位"
+      title={t.split.columnTitle}
       onDoubleClick={() => setWidth(left ? 190 : 310)}
       onPointerDown={(e) => {
         if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId);

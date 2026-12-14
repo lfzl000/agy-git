@@ -13,6 +13,7 @@
  */
 import { Modal } from './Controls';
 import React from 'react';
+import { useI18n } from '../i18n';
 import { Icon } from './Icon';
 
 export interface DiscardDialogProps {
@@ -25,8 +26,9 @@ export interface DiscardDialogProps {
 }
 
 export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: DiscardDialogProps) {
+  const { t } = useI18n();
   return (
-    <Modal label="放弃工作区改动" busy={busy} onClose={onClose}>
+    <Modal label={t.discardDialog.title} busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
 
@@ -35,21 +37,22 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
         <div className="overlay__header">
           <span className="diff-title overlay__title">
             <Icon name="discard" className="icon--inline" />
-            放弃工作区改动
+            {t.discardDialog.title}
           </span>
           <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
-            关闭
+            {t.common.close}
           </button>
         </div>
 
         <div className="overlay__body">
           <p className="overlay__lede">
-            将丢弃 <strong>{paths.length}</strong> 个工作区改动，无法从面板撤销。
-            {keepStaged ? '已暂存的快照会保留。' : ''}
+            {t.discardDialog.ledeBefore}
+            <strong>{paths.length}</strong>
+            {t.discardDialog.ledeAfter(paths.length, keepStaged)}
           </p>
 
           <div className="overlay__danger">
-            <span className="overlay__danger-title">将还原或删除以下文件</span>
+            <span className="overlay__danger-title">{t.discardDialog.dangerTitle}</span>
             <ul className="overlay__file-list">
               {paths.map((path) => (
                 <li key={path}>{path}</li>
@@ -57,12 +60,12 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
             </ul>
           </div>
 
-          <p className="overlay__note">未跟踪文件会被删除；已跟踪文件的修改会被还原。</p>
+          <p className="overlay__note">{t.discardDialog.note}</p>
         </div>
 
         <div className="overlay__footer">
           <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
-            取消
+            {t.common.cancel}
           </button>
           <button
             type="button"
@@ -70,7 +73,7 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
             disabled={busy || paths.length === 0}
             onClick={onConfirm}
           >
-            {busy ? '正在放弃…' : `放弃这 ${paths.length} 个改动`}
+            {busy ? t.discardDialog.confirming : t.discardDialog.confirm(paths.length)}
           </button>
         </div>
       </div>

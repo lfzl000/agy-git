@@ -1,11 +1,11 @@
-import type { CommitDraft, GenerationMode, GenerationSettings, PanelData } from '../shared/types';
+import type { CommitDraft, GenerationMode, GenerationSettings, PanelData, UiLocale } from '../shared/types';
+import { getMessages } from './i18n';
 
-export const generationLabels: Record<GenerationMode, string> = {
-  auto: '自动选择（后台）',
-  session: '当前会话',
-  cli: 'agy CLI',
-  openai: '兼容 OpenAI 的 API',
-};
+export const generationLabels: Record<GenerationMode, string> = getMessages('zh').generation.labels;
+
+export function getGenerationLabels(locale: UiLocale = 'zh'): Record<GenerationMode, string> {
+  return getMessages(locale).generation.labels;
+}
 
 export type GenerationInput = GenerationSettings & { openaiApiKey?: string };
 
@@ -28,14 +28,16 @@ export async function requestSessionDraft(
   send: (text: string) => Promise<{ isError?: boolean }>,
   read: () => Promise<Pick<PanelData, 'draft' | 'repo'> | undefined>,
   cancelled: () => boolean,
+  locale: UiLocale = 'zh',
 ): Promise<DraftResponse> {
+  const t = getMessages(locale).generation;
   const result = await send([
     `请为以下范围生成符合当前提交规则的 commit message 草稿：${JSON.stringify(scope)}。`,
     '优先通过 define_subagent（Name: "agy-git-commit-drafter", EnableMCPTools: true, EnableWriteTools: false）和 invoke_subagent（Model: "flash_lite"）执行。若不支持子代理则直接执行。',
     '用上述 JSON 参数调用 agy-git 的 git_commit_context 获取规则和 diff。',
     `原样保留参数，添加 message 和 requestId="${requestId}"，调用 set_commit_draft 回填草稿。不要执行 git_commit。`,
   ].join('\n'));
-  if (result.isError) throw new Error('发送到当前会话失败');
+  if (result.isError) throw new Error(t.sendFailed);
   const deadline = Date.now() + 90_000;
   while (!cancelled() && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -45,5 +47,5 @@ export async function requestSessionDraft(
       return { ok: true, draft: panel.draft };
     }
   }
-  throw new Error('等待当前会话回填超时，请重试或使用快速草稿');
+  throw new Error(t.sessionTimeout);
 }
