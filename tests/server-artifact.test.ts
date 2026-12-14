@@ -54,7 +54,7 @@ describe('server artifact is not stale', () => {
     expect(readme).toMatch(/dev:reload/);
     // The exact misleading error text, so the doc is findable by searching it.
     expect(readme).toMatch(/permission_denied/);
-    expect(readme).toMatch(/只在启动时读一次|reads_once|只在启动时/);
+    expect(readme).toMatch(/只在启动时读一次|reads_once|只在启动时|reads\s+[^\n]*once\s+on\s+startup/i);
   });
 
   it('exposes the restart as a package script', () => {
