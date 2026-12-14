@@ -449,18 +449,19 @@ describe('serialized composer badge DOM behavior', () => {
 
     const commitBtn = body.querySelector('[data-testid="agy-git-quick-commit"]')!;
     const pushBtn = body.querySelector('[data-testid="agy-git-quick-push"]')!;
+    expect(actionsRow?.getAttribute('role')).toBe('group');
     expect(pushBtn.textContent).toBe('推送');
-    expect(pushBtn.style.color).not.toBe('var(--primary,currentColor)');
+    expect(pushBtn.style.background ?? '').not.toContain('11%');
 
-    // After a commit succeeds in this session, the push button highlights in primary color.
+    // After a commit succeeds in this session, the push segment softly highlights within the same palette.
     api.tick({ id: 'conv-1', action: 'commit', state: 'success', text: '已提交 abc1234 · feat: demo' }, 'zh', null);
-    expect(pushBtn.style.color).toBe('var(--primary,currentColor)');
+    expect(pushBtn.style.background).toContain('11%');
     expect(pushBtn.disabled).toBe(false);
 
     // Untrusted click is ignored.
     pushBtn.onclick?.({ isTrusted: false, preventDefault: () => {}, stopPropagation: () => {} });
     expect(api.tick(undefined, 'zh', null).intent).toBe('');
-    expect(pushBtn.style.color).toBe('inherit');
+    expect(pushBtn.style.background).toBe('transparent');
 
     // Trusted click queues a push intent and disables both buttons.
     pushBtn.onclick?.({ isTrusted: true, preventDefault: () => {}, stopPropagation: () => {} });
@@ -486,7 +487,7 @@ describe('serialized composer badge DOM behavior', () => {
     expect(pushBtn.textContent).toBe('Push');
     expect(commitBtn.disabled).toBe(false);
     expect(pushBtn.disabled).toBe(false);
-    expect(pushBtn.style.color).toBe('inherit');
+    expect(pushBtn.style.background).toBe('transparent');
   });
 
   it('pins the action bar right below the fixed overview nav items and above dynamic task sections', () => {

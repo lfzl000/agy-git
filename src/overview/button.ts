@@ -85,19 +85,30 @@ export function installButton() {
   const root = document.createElement('div');
   root.dataset.agyExtRoot = 'agy-git';
   root.style.cssText = 'padding:9px 11px 10px;border-top:1px solid color-mix(in srgb,currentColor 9%,transparent);flex:none';
+
+  const actions = document.createElement('div');
+  actions.setAttribute('role', 'group');
+  actions.style.cssText = [
+    'display:flex;align-items:stretch;min-height:32px;border-radius:8px;overflow:hidden',
+    'color:var(--primary,currentColor)',
+    'border:1px solid color-mix(in srgb,currentColor 20%,transparent)',
+    'background:color-mix(in srgb,currentColor 6%,transparent)',
+  ].join(';');
+
+  const segmentBase = [
+    'display:flex;align-items:center;justify-content:center;border:none;border-radius:0;background:transparent',
+    'color:inherit;font:inherit;font-size:13px;font-weight:500;cursor:pointer;transition:background .12s,opacity .12s',
+  ].join(';');
+  const segmentDivider = 'border-left:1px solid color-mix(in srgb,currentColor 16%,transparent)';
+
   const button = document.createElement('button');
   button.type = 'button';
   button.title = texts.zh.buttonTitle;
   button.dataset.testid = 'agy-git-quick-commit';
-  button.style.cssText = [
-    'display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;min-height:32px;padding:0 10px',
-    'border-radius:7px;font:inherit;font-size:13px;font-weight:500;cursor:pointer',
-    'color:var(--primary,currentColor);border:1px solid color-mix(in srgb,currentColor 18%,transparent)',
-    'background:color-mix(in srgb,currentColor 7%,transparent)',
-  ].join(';');
-  button.onmouseenter = () => { if (!button.disabled) button.style.background = 'color-mix(in srgb,currentColor 13%,transparent)'; };
-  button.onmouseleave = () => { button.style.background = 'color-mix(in srgb,currentColor 7%,transparent)'; };
-  const icon = makeIcon('M1 8h3.5m7 0H15M11.5 8a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0', 16, '1.5');
+  button.style.cssText = [segmentBase, 'gap:6px;flex:1;min-width:0;padding:0 10px'].join(';');
+  button.onmouseenter = () => { if (!button.disabled) button.style.background = 'color-mix(in srgb,currentColor 10%,transparent)'; };
+  button.onmouseleave = () => { button.style.background = 'transparent'; };
+  const icon = makeIcon('M1 8h3.5m7 0H15M11.5 8a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0', 15, '1.5');
   icon.style.cssText = 'flex:none';
   const label = document.createElement('span');
   label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
@@ -107,25 +118,16 @@ export function installButton() {
   pushButton.type = 'button';
   pushButton.title = texts.zh.pushTitle;
   pushButton.dataset.testid = 'agy-git-quick-push';
-  pushButton.style.cssText = [
-    'display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:32px;padding:0 10px',
-    'border-radius:7px;font:inherit;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer',
-    'color:inherit;border:1px solid color-mix(in srgb,currentColor 16%,transparent)',
-    'background:color-mix(in srgb,currentColor 5%,transparent)',
-  ].join(';');
+  pushButton.style.cssText = [segmentBase, segmentDivider, 'gap:4px;flex:none;padding:0 10px;white-space:nowrap'].join(';');
   let pushHighlighted = false;
   const applyPushTone = (hovered: boolean) => {
-    pushButton.style.color = pushHighlighted ? 'var(--primary,currentColor)' : 'inherit';
-    pushButton.style.borderColor = pushHighlighted
-      ? 'color-mix(in srgb,currentColor 22%,transparent)'
-      : 'color-mix(in srgb,currentColor 16%,transparent)';
     pushButton.style.background = pushHighlighted
       ? hovered
-        ? 'color-mix(in srgb,currentColor 14%,transparent)'
-        : 'color-mix(in srgb,currentColor 8%,transparent)'
+        ? 'color-mix(in srgb,currentColor 17%,transparent)'
+        : 'color-mix(in srgb,currentColor 11%,transparent)'
       : hovered
-        ? 'color-mix(in srgb,currentColor 11%,transparent)'
-        : 'color-mix(in srgb,currentColor 5%,transparent)';
+        ? 'color-mix(in srgb,currentColor 10%,transparent)'
+        : 'transparent';
   };
   pushButton.onmouseenter = () => { if (!pushButton.disabled) applyPushTone(true); };
   pushButton.onmouseleave = () => { applyPushTone(false); };
@@ -139,18 +141,23 @@ export function installButton() {
   open.title = texts.zh.openTitle;
   open.setAttribute('aria-label', open.title);
   open.dataset.testid = 'agy-git-open-panel';
-  open.style.cssText = 'display:grid;place-items:center;flex:none;width:28px;height:30px;border-radius:6px;opacity:.55;cursor:pointer;color:inherit';
-  open.onmouseenter = () => { open.style.opacity = '1'; };
-  open.onmouseleave = () => { open.style.opacity = '.55'; };
-  const expand = makeIcon('M7 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9M9 2h5v5M14 2 7 9', 16, '1.5');
+  open.style.cssText = [segmentBase, segmentDivider, 'flex:none;width:32px;padding:0;opacity:.85'].join(';');
+  open.onmouseenter = () => {
+    open.style.background = 'color-mix(in srgb,currentColor 10%,transparent)';
+    open.style.opacity = '1';
+  };
+  open.onmouseleave = () => {
+    open.style.background = 'transparent';
+    open.style.opacity = '.85';
+  };
+  const expand = makeIcon('M7 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9M9 2h5v5M14 2 7 9', 15, '1.5');
+  expand.style.cssText = 'flex:none';
   open.append(expand);
   open.onclick = event => {
     event.stopPropagation();
     if (!event.isTrusted) return;
     openGitPanel();
   };
-  const actions = document.createElement('div');
-  actions.style.cssText = 'display:flex;align-items:center;gap:6px';
   actions.append(button, pushButton, open);
   const note = document.createElement('div');
   note.setAttribute('role', 'status');
