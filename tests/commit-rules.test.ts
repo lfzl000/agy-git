@@ -4,10 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { handleToolCall } from '../src/server/tools.js';
 import { buildCommitPrompt } from '../src/server/ai-draft.js';
-import { discoverCommitRules, generateRuleBasedDraft } from '../src/shared/commit-rules.js';
+import { describeHistoryCommitRules, discoverCommitRules, generateRuleBasedDraft } from '../src/shared/commit-rules.js';
 import { runGit } from '../src/shared/git.js';
 import { PluginStore } from '../src/shared/store.js';
-import type { CommitRuleInfo, GitFileEntry } from '../src/shared/types.js';
+import type { CommitLogEntry, CommitRuleInfo, GitFileEntry } from '../src/shared/types.js';
 
 const tempDirs: string[] = [];
 
@@ -370,5 +370,147 @@ describe('commit-rules discovery & drafting', () => {
     const sc = res.structuredContent as { draft?: { message?: string } };
     expect(sc.draft?.message).toContain('[refactor]');
     expect(sc.draft?.message).not.toContain('Unrelated session task');
+  });
+
+  it('infers bracket, conventional, and empty history commit styles while stripping session trailers and merge commits', () => {
+    const makeLog = (
+      subject: string,
+      opts: { body?: string; parents?: string[] } = {},
+    ): CommitLogEntry => ({
+      hash: '1234567890abcdef1234567890abcdef12345678',
+      shortHash: '1234567',
+      author: 'Test User',
+      date: '2026-12-14T10:00:00Z',
+      subject,
+      body: opts.body ?? '',
+      parents: opts.parents ?? ['0000000000000000000000000000000000000000'],
+      refs: [],
+    });
+
+    const bracketRules = describeHistoryCommitRules([
+      makeLog("Merge branch 'feature/x' into main", { parents: ['p1', 'p2'] }),
+      makeLog('[Mod] 优化面板布局结构', {
+        body: '- 调整宽度断点\n\nAntigravity-Session: conv-secret-1',
+      }),
+      makeLog('[Add] 新增历史提交参考能力'),
+      makeLog('[Optm] 提升 diff 渲染性能', {
+        body: 'Antigravity-Session: conv-secret-2',
+      }),
+    ]);
+
+    expect(bracketRules.source).toBe('history');
+    expect(bracketRules.detectedStyle).toBe('custom');
+    expect(bracketRules.language).toBe('zh');
+    expect(bracketRules.parsedFormat?.template).toBe('[<type>] <subject>');
+    expect(bracketRules.parsedFormat?.scopeMode).toBe('forbidden');
+    expect(bracketRules.parsedFormat?.allowedTypes).toEqual(expect.arrayContaining(['Mod', 'Add', 'Optm']));
+    expect(bracketRules.rawExcerpt).toContain('[Mod] 优化面板布局结构');
+    expect(bracketRules.rawExcerpt).toContain('- 调整宽度断点');
+    expect(bracketRules.rawExcerpt).not.toContain('conv-secret-1');
+    expect(bracketRules.rawExcerpt).not.toContain('conv-secret-2');
+    expect(bracketRules.previewExcerpt).not.toContain('Antigravity-Session');
+    expect(bracketRules.rawExcerpt).not.toContain("Merge branch 'feature/x'");
+
+    expect(
+      generateRuleBasedDraft([makeFileEntry('src/feature.ts', true)], bracketRules, {
+        title: '新增搜索过滤功能',
+      }),
+    ).toBe('[Add] 新增搜索过滤功能');
+    expect(
+      generateRuleBasedDraft([makeFileEntry('src/perf.ts')], bracketRules, {
+        title: '优化列表渲染性能',
+      }),
+    ).toBe('[Optm] 优化列表渲染性能');
+
+    const convRules = describeHistoryCommitRules([
+      makeLog('feat: add dark theme toggle'),
+      makeLog('fix: prevent duplicate toast'),
+      makeLog('refactor: simplify store helpers'),
+    ]);
+    expect(convRules.detectedStyle).toBe('conventional');
+    expect(convRules.language).toBe('en');
+    expect(convRules.parsedFormat?.template).toBe('<type>: <subject>');
+    expect(convRules.parsedFormat?.scopeMode).toBe('forbidden');
+    expect(convRules.parsedFormat?.bodyMode).toBe('single-line');
+    expect(convRules.parsedFormat?.lowercaseSubject).toBe(true);
+    expect(
+      generateRuleBasedDraft([makeFileEntry('src/ui/Theme.tsx', true), makeFileEntry('src/ui/App.tsx')], convRules, {
+        title: 'Add compact mode',
+      }),
+    ).toBe('feat: add compact mode');
+
+    const emptyRules = describeHistoryCommitRules([]);
+    expect(emptyRules.source).toBe('history');
+    expect(emptyRules.previewExcerpt).toBe('');
+    expect(emptyRules.detectedStyle).toBe('conventional');
+    expect(emptyRules.rawExcerpt).toContain('Conventional Commits');
+  });
+
+  it('supports history rule source end-to-end across preview, prefs, context, prompt, and fast draft', async () => {
+    const repoPath = makeTempDir();
+    const store = new PluginStore(makeTempDir());
+    const opts = { skipRemoteLookup: true, skipDiscovery: true };
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      handleToolCall(store, name, { repoPath, ...args }, opts);
+
+    await runGit(repoPath, ['init', '-b', 'main']);
+    await runGit(repoPath, ['config', 'user.name', 'Test User']);
+    await runGit(repoPath, ['config', 'user.email', 'test@example.com']);
+    fs.writeFileSync(path.join(repoPath, 'AGENTS.md'), '## Commit\nUse English Conventional Commits.\n', 'utf8');
+
+    // Empty repo before first commit falls back cleanly.
+    const emptyPanel = await call('app_refresh_state');
+    expect(emptyPanel.structuredContent?.historyRules).toMatchObject({ source: 'history', previewExcerpt: '' });
+
+    fs.writeFileSync(path.join(repoPath, 'a.ts'), 'export const a = 1;\n', 'utf8');
+    await runGit(repoPath, ['add', 'a.ts']);
+    await runGit(repoPath, ['commit', '-m', '[Add] 新增基础模块\n\nAntigravity-Session: old-conv-1']);
+
+    fs.writeFileSync(path.join(repoPath, 'a.ts'), 'export const a = 2;\n', 'utf8');
+    await runGit(repoPath, ['add', 'a.ts']);
+    await runGit(repoPath, ['commit', '-m', '[Mod] 调整导出常量\n\n- 更新常量值']);
+
+    // Even while another source is active, app_refresh_state returns historyRules for preview.
+    const previewPanel = await call('app_refresh_state');
+    expect(previewPanel.structuredContent?.historyRules).toMatchObject({
+      source: 'history',
+      detectedStyle: 'custom',
+      previewExcerpt: expect.stringContaining('[Mod] 调整导出常量'),
+    });
+    expect(String((previewPanel.structuredContent?.historyRules as CommitRuleInfo).previewExcerpt)).not.toContain(
+      'old-conv-1',
+    );
+
+    const updated = await call('app_update_prefs', { commitRuleSource: 'history' });
+    expect(updated.isError).toBeUndefined();
+    expect(new PluginStore(store.dataDir).getPrefs().commitRuleSource).toBe('history');
+    expect(updated.structuredContent?.commitRules).toMatchObject({
+      source: 'history',
+      parsedFormat: { template: '[<type>] <subject>' },
+    });
+
+    fs.writeFileSync(path.join(repoPath, 'b.ts'), 'export const b = 1;\n', 'utf8');
+    const context = await call('git_commit_context', { files: ['b.ts'] });
+    const rules = context.structuredContent?.commitRules as CommitRuleInfo;
+    expect(rules.source).toBe('history');
+    expect(context.content[0]?.text).toContain('## 参考的历史提交');
+    expect(context.content[0]?.text).toContain('[Add] 新增基础模块');
+    expect(context.content[0]?.text).not.toContain('old-conv-1');
+
+    const prompt = buildCommitPrompt({
+      repoRoot: repoPath,
+      branch: 'main',
+      files: ['b.ts'],
+      commitRules: rules,
+      diff: '+export const b = 1;',
+    });
+    expect(prompt).toContain('## 参考的历史提交');
+    expect(prompt).toContain('模仿其格式');
+    expect(prompt).toContain('[Mod] 调整导出常量');
+
+    const fastDraft = await call('app_generate_fast_draft', { files: ['b.ts'] });
+    expect(fastDraft.structuredContent?.draft).toMatchObject({
+      message: '[Add] 新增 b.ts',
+    });
   });
 });

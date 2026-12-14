@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { chatCompletion, type ApiConfig } from './openai.js';
+import { unwrapConversation } from './conversation.js';
 import type { CommitRuleInfo, GenerationMode } from '../shared/types.js';
 
 export interface AiDraftRequest {
@@ -78,17 +79,21 @@ export function buildCommitPrompt(req: AiDraftRequest): string {
   return [
     '请根据以下仓库信息与 Git Diff，生成一条高质量的 Git Commit Message。',
     '要求：',
-    '1. 严格遵守下方提供的项目规范（格式、type、scope、语言、长度要求）。',
+    req.commitRules.source === 'history'
+      ? '1. 严格参考下方提供的历史提交记录，模仿其格式（前缀、标签/type、scope、emoji、大小写、语言、单行/多行结构与风格）生成本次提交信息。'
+      : '1. 严格遵守下方提供的项目规范（格式、type、scope、语言、长度要求）。',
     req.commitRules.source === 'global'
       ? '2. 全局规则决定提交信息的格式。未指定格式细节时，首行简洁概括核心改动。'
-      : '2. 首行简洁准确概括核心改动；若改动较多，空一行后用 `- ` 列出 2~4 条关键变更点。',
+      : req.commitRules.source === 'history'
+        ? '2. 与历史提交保持一致的详略程度与排版结构；若历史提交多为单行则仅输出单行，不要照抄历史提交中的旧内容或 Antigravity-Session 标记。'
+        : '2. 首行简洁准确概括核心改动；若改动较多，空一行后用 `- ` 列出 2~4 条关键变更点。',
     '3. 不要调用任何工具，不要读取额外文件，不要输出任何解释或 Markdown 代码块围栏，直接输出最终 commit message 纯文本。',
     '',
     `仓库：${path.basename(req.repoRoot)} (分支：${req.branch})`,
     ...(req.sessionTitle ? [`关联任务/会话：${req.sessionTitle}`] : []),
     `目标文件 (${req.files.length})：${filePreview}`,
     '',
-    '## 生效的提交规则',
+    req.commitRules.source === 'history' ? '## 参考的历史提交' : '## 生效的提交规则',
     ruleText,
     '',
     '## Git Diff',
@@ -215,14 +220,13 @@ async function generateViaAntigravityLs(
       8000,
     );
 
-    const conv = created.conversation as { id?: string } | undefined;
-    conversationId = conv?.id;
+    conversationId = unwrapConversation(created).id;
     if (!conversationId) {
       throw new Error('CreateConversation 未返回 conversation.id');
     }
 
     const deadline = Date.now() + maxWait;
-    let settled = false;
+    let idleSince: number | undefined;
 
     while (Date.now() < deadline) {
       await sleep(pollInterval);
@@ -233,36 +237,23 @@ async function generateViaAntigravityLs(
         { conversationId },
         3000,
       );
-      const stateConv = stateRes.conversation as { state?: { runState?: string } } | undefined;
-      const runState = stateConv?.state?.runState;
-      if (runState === 'RUN_STATE_IDLE' || runState === 'RUN_STATE_CANCELLING') {
-        settled = true;
-        break;
+      const conv = unwrapConversation(stateRes);
+      if (conv.id && conv.id !== conversationId) throw new Error('后台会话 ID 不匹配');
+      const runState = conv.state?.runState;
+      if (runState === 'RUN_STATE_RUNNING') {
+        idleSince = undefined;
+        continue;
       }
-    }
+      if (runState === 'RUN_STATE_CANCELLING') throw new Error('后台生成已取消');
+      if (runState !== 'RUN_STATE_IDLE') throw new Error('无法识别后台会话状态，请检查 Antigravity 版本');
 
-    if (!settled) {
-      throw new Error('后台模型生成超时');
+      // IDLE can precede the final transcript flush. Only accept a completed turn.
+      idleSince ??= Date.now();
+      const cleaned = cleanModelCommitOutput(readTranscriptContent(appDataDir, conversationId) ?? '');
+      if (cleaned) return { ok: true, message: cleaned, model: 'flash_lite', provider: 'antigravity-ls' };
+      if (Date.now() - idleSince >= 2500) break;
     }
-
-    // Small settle grace in case transcript flush completes slightly after IDLE state transition.
-    let rawOutput = readTranscriptContent(appDataDir, conversationId);
-    if (!rawOutput) {
-      await sleep(150);
-      rawOutput = readTranscriptContent(appDataDir, conversationId);
-    }
-
-    const cleaned = rawOutput ? cleanModelCommitOutput(rawOutput) : '';
-    if (!cleaned) {
-      throw new Error('后台会话未返回有效 commit 文本');
-    }
-
-    return {
-      ok: true,
-      message: cleaned,
-      model: 'flash_lite',
-      provider: 'antigravity-ls',
-    };
+    throw new Error(idleSince === undefined ? '后台模型生成超时' : '后台会话未返回有效 commit 文本');
   } catch (err) {
     return {
       ok: false,

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_COMMIT_RULES_TEXT, getCommitRuleSource } from './types.js';
-import type { CommitFormatSpec, CommitRuleInfo, GitFileEntry, UserPrefs } from './types.js';
+import type { CommitFormatSpec, CommitLogEntry, CommitRuleInfo, GitFileEntry, UserPrefs } from './types.js';
 
 const RULE_FILE_NAMES = ['AGENTS.md', 'GEMINI.md', 'CLAUDE.md'];
 const RULE_SUBDIRS = [
@@ -12,6 +12,10 @@ const RULE_SUBDIRS = [
 ];
 
 const MAX_RULE_EXCERPT_CHARS = 8000;
+const MAX_HISTORY_REFERENCE_COMMITS = 10;
+const MAX_HISTORY_BODY_LINES = 6;
+const MAX_HISTORY_BODY_CHARS = 300;
+const MAX_HISTORY_EXCERPT_CHARS = 3600;
 const COMMIT_SECTION_RE =
   /commit|提交|conventional|gitmoji|git\b|changelog|pr\s*title|语言规则|language|message\s*format|提交格式|提交信息|commit\s*template/i;
 const COMMIT_FOCUS_RE =
@@ -34,6 +38,10 @@ const KNOWN_EN_TYPES = [
   'chore',
   'revert',
   'add',
+  'mod',
+  'optm',
+  'opt',
+  'del',
   'update',
   'remove',
   'delete',
@@ -77,12 +85,12 @@ const TYPE_SYNONYMS: Record<string, string[]> = {
   fix: ['fix', 'bugfix', 'hotfix', 'bug', '修复', '修正'],
   docs: ['docs', 'doc', '文档'],
   style: ['style', 'ui', '样式', '格式'],
-  refactor: ['refactor', 'update', 'improve', '重构', '调整', '更新', '优化'],
-  perf: ['perf', 'optimize', 'performance', '优化', '性能'],
+  refactor: ['refactor', 'mod', 'modify', 'update', 'improve', '重构', '修改', '调整', '更新', '优化'],
+  perf: ['perf', 'optm', 'opt', 'optimize', 'performance', '优化', '性能'],
   test: ['test', 'tests', '测试'],
   build: ['build', '构建', '打包'],
   ci: ['ci', 'ops'],
-  chore: ['chore', 'config', 'misc', 'update', '配置', '杂项', '更新'],
+  chore: ['chore', 'config', 'misc', 'mod', 'update', 'del', 'remove', '配置', '杂项', '更新', '删除'],
   revert: ['revert', 'rollback', '回滚'],
 };
 
@@ -620,7 +628,307 @@ export function parseCommitFormat(
   };
 }
 
-export function resolveCommitRules(repoRoot: string | null, targetFiles: string[], prefs: UserPrefs): CommitRuleInfo {
+const HISTORY_MERGE_SUBJECT_RE = /^Merge\s+(?:branch|pull request|remote-tracking branch|tag)\b/i;
+const HISTORY_GITMOJI_CONVENTIONAL_RE =
+  /^(\p{Extended_Pictographic}\uFE0F?)\s+([a-zA-Z]{2,12})(?:\(([^)\r\n]{1,30})\))?!?:\s+(.+)$/u;
+const HISTORY_CONVENTIONAL_RE = /^([a-zA-Z]{2,12})(?:\(([^)\r\n]{1,30})\))?!?:\s+(.+)$/;
+const HISTORY_GITMOJI_RE = /^(\p{Extended_Pictographic}\uFE0F?)\s+(.+)$/u;
+const HISTORY_BRACKET_EN_RE = /^\[([^\[\]\r\n]{1,20})\]\s+(.+)$/;
+const HISTORY_BRACKET_ZH_RE = /^【([^【】\r\n]{1,20})】\s*(.+)$/;
+const HISTORY_TICKET_TAG_RE = /^(?:[A-Z][A-Z0-9]{1,9}-\d+|#\d+)$/;
+
+function stripHistoryBody(rawBody: string): string {
+  const cleanedLines = rawBody
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*Antigravity-Session:\s*/i.test(line));
+  while (cleanedLines.length > 0 && !cleanedLines[0].trim()) cleanedLines.shift();
+  while (cleanedLines.length > 0 && !cleanedLines[cleanedLines.length - 1].trim()) cleanedLines.pop();
+  if (cleanedLines.length === 0) return '';
+
+  const limitedLines = cleanedLines.slice(0, MAX_HISTORY_BODY_LINES);
+  let text = limitedLines.join('\n').trim();
+  const truncatedByLines = cleanedLines.length > MAX_HISTORY_BODY_LINES;
+  if (text.length > MAX_HISTORY_BODY_CHARS) {
+    text = `${text.slice(0, MAX_HISTORY_BODY_CHARS).trimEnd()}...`;
+  } else if (truncatedByLines) {
+    text = `${text}\n...`;
+  }
+  return text;
+}
+
+function selectReferenceCommits(recentCommits: CommitLogEntry[]): Array<{ subject: string; body: string }> {
+  const nonEmpty = recentCommits
+    .map((entry) => ({
+      subject: (entry.subject ?? '').trim(),
+      body: stripHistoryBody(entry.body ?? ''),
+      isMerge: (entry.parents?.length ?? 0) > 1 || HISTORY_MERGE_SUBJECT_RE.test((entry.subject ?? '').trim()),
+    }))
+    .filter((entry) => entry.subject.length > 0);
+
+  const nonMerge = nonEmpty.filter((entry) => !entry.isMerge);
+  const pool = nonMerge.length > 0 ? nonMerge : nonEmpty;
+  return pool.slice(0, MAX_HISTORY_REFERENCE_COMMITS).map(({ subject, body }) => ({ subject, body }));
+}
+
+function formatReferenceCommits(samples: Array<{ subject: string; body: string }>): { text: string; count: number } {
+  const blocks: string[] = [];
+  let totalChars = 0;
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const sample = samples[i];
+    const indentedBody = sample.body
+      ? sample.body
+          .split(/\r?\n/)
+          .map((line) => `   ${line}`)
+          .join('\n')
+      : '';
+    const block = indentedBody ? `${i + 1}. ${sample.subject}\n${indentedBody}` : `${i + 1}. ${sample.subject}`;
+    if (blocks.length > 0 && totalChars + block.length + 1 > MAX_HISTORY_EXCERPT_CHARS) {
+      break;
+    }
+    blocks.push(block);
+    totalChars += block.length + 1;
+  }
+
+  return { text: blocks.join('\n'), count: blocks.length };
+}
+
+function sortedByFrequency(values: string[]): string[] {
+  const counts = new Map<string, { label: string; count: number }>();
+  for (const raw of values) {
+    const key = raw.toLowerCase();
+    const prev = counts.get(key);
+    if (prev) {
+      prev.count += 1;
+    } else {
+      counts.set(key, { label: raw, count: 1 });
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count)
+    .map((item) => item.label);
+}
+
+/**
+ * Infer commit message style and build reference rule info from recent repository commits.
+ */
+export function describeHistoryCommitRules(recentCommits: CommitLogEntry[]): CommitRuleInfo {
+  const samples = selectReferenceCommits(recentCommits);
+  if (samples.length === 0) {
+    return {
+      sourceFiles: [],
+      source: 'history',
+      rawExcerpt: `当前仓库暂无历史提交记录，回退使用默认规则：${DEFAULT_COMMIT_RULES_TEXT}`,
+      previewExcerpt: '',
+      detectedStyle: 'conventional',
+      language: 'auto',
+      allowSessionTrailer: true,
+      hints: ['当前仓库暂无历史提交，默认使用 Conventional Commits 规范'],
+      parsedFormat: {
+        scopeMode: 'optional',
+        bodyMode: 'auto',
+        noTrailingPeriod: true,
+      },
+    };
+  }
+
+  type PatternKind = 'gitmoji-conventional' | 'conventional' | 'gitmoji' | 'bracket-en' | 'bracket-zh' | 'freeform';
+  interface ClassifiedSample {
+    kind: PatternKind;
+    tag?: string;
+    scope?: string;
+    subjectText: string;
+  }
+
+  const classified: ClassifiedSample[] = samples.map(({ subject }) => {
+    const gitmojiConv = subject.match(HISTORY_GITMOJI_CONVENTIONAL_RE);
+    if (gitmojiConv && (KNOWN_TYPE_SET.has(gitmojiConv[2].toLowerCase()) || Boolean(gitmojiConv[3]))) {
+      return {
+        kind: 'gitmoji-conventional',
+        tag: gitmojiConv[2],
+        scope: gitmojiConv[3],
+        subjectText: gitmojiConv[4].trim(),
+      };
+    }
+
+    const conv = subject.match(HISTORY_CONVENTIONAL_RE);
+    if (conv && (KNOWN_TYPE_SET.has(conv[1].toLowerCase()) || Boolean(conv[2]))) {
+      return {
+        kind: 'conventional',
+        tag: conv[1],
+        scope: conv[2],
+        subjectText: conv[3].trim(),
+      };
+    }
+
+    const gitmoji = subject.match(HISTORY_GITMOJI_RE);
+    if (gitmoji) {
+      return {
+        kind: 'gitmoji',
+        subjectText: gitmoji[2].trim(),
+      };
+    }
+
+    const bracketEn = subject.match(HISTORY_BRACKET_EN_RE);
+    if (bracketEn) {
+      return {
+        kind: 'bracket-en',
+        tag: bracketEn[1].trim(),
+        subjectText: bracketEn[2].trim(),
+      };
+    }
+
+    const bracketZh = subject.match(HISTORY_BRACKET_ZH_RE);
+    if (bracketZh) {
+      return {
+        kind: 'bracket-zh',
+        tag: bracketZh[1].trim(),
+        subjectText: bracketZh[2].trim(),
+      };
+    }
+
+    return { kind: 'freeform', subjectText: subject };
+  });
+
+  const styleCounts = new Map<PatternKind, number>();
+  for (const item of classified) {
+    styleCounts.set(item.kind, (styleCounts.get(item.kind) ?? 0) + 1);
+  }
+
+  let dominant: PatternKind = 'freeform';
+  let bestCount = 0;
+  for (const kind of ['gitmoji-conventional', 'conventional', 'gitmoji', 'bracket-en', 'bracket-zh'] as const) {
+    const count = styleCounts.get(kind) ?? 0;
+    if (count > bestCount) {
+      bestCount = count;
+      dominant = kind;
+    }
+  }
+  const hasDominantPattern =
+    bestCount > 0 && (samples.length === 1 || (bestCount >= 2 && bestCount / samples.length >= 0.4));
+  const winningKind: PatternKind = hasDominantPattern ? dominant : 'freeform';
+  const matched = classified.filter((item) => item.kind === winningKind);
+
+  const zhCount = classified.filter((item) => /[\u4e00-\u9fa5]/.test(item.subjectText)).length;
+  const enCount = classified.filter(
+    (item) => !/[\u4e00-\u9fa5]/.test(item.subjectText) && /[a-zA-Z]/.test(item.subjectText),
+  ).length;
+  const language: CommitRuleInfo['language'] =
+    zhCount / samples.length >= 0.5 ? 'zh' : zhCount === 0 && enCount > 0 ? 'en' : 'auto';
+
+  const withBodyCount = samples.filter((s) => s.body.length > 0).length;
+  const bodyMode: CommitFormatSpec['bodyMode'] =
+    samples.length >= 3 && withBodyCount === 0 ? 'single-line' : 'auto';
+
+  const enSubjects = classified
+    .map((item) => item.subjectText)
+    .filter((text) => /^[a-zA-Z]/.test(text));
+  const lowercaseSubject =
+    language === 'en' && enSubjects.length >= 2 && enSubjects.every((text) => /^[a-z]/.test(text));
+
+  let detectedStyle: CommitRuleInfo['detectedStyle'] = 'freeform';
+  let template: string | undefined;
+  let scopeMode: CommitFormatSpec['scopeMode'] = 'optional';
+  let allowedTypes: string[] | undefined;
+
+  if (winningKind === 'conventional' || winningKind === 'gitmoji-conventional') {
+    detectedStyle = winningKind;
+    const withScope = matched.filter((item) => Boolean(item.scope)).length;
+    const prefix = winningKind === 'gitmoji-conventional' ? '<emoji> ' : '';
+    if (matched.length >= 2 && withScope === 0) {
+      scopeMode = 'forbidden';
+      template = `${prefix}<type>: <subject>`;
+    } else {
+      scopeMode = 'optional';
+      template = `${prefix}<type>(<scope>): <subject>`;
+    }
+  } else if (winningKind === 'gitmoji') {
+    detectedStyle = 'gitmoji';
+    scopeMode = 'forbidden';
+    template = '<emoji> <subject>';
+  } else if (winningKind === 'bracket-en' || winningKind === 'bracket-zh') {
+    detectedStyle = 'custom';
+    const open = winningKind === 'bracket-en' ? '[' : '【';
+    const close = winningKind === 'bracket-en' ? ']' : '】';
+    const sep = winningKind === 'bracket-en' ? ' ' : '';
+    const tags = matched.map((item) => item.tag).filter((t): t is string => Boolean(t));
+    const allTickets = tags.length > 0 && tags.every((t) => HISTORY_TICKET_TAG_RE.test(t));
+    const hasKnownTypeTag = tags.some((t) => KNOWN_TYPE_SET.has(t.toLowerCase()));
+
+    if (allTickets) {
+      scopeMode = 'forbidden';
+      template = `${open}<ticket>${close}${sep}<subject>`;
+    } else if (hasKnownTypeTag) {
+      scopeMode = 'forbidden';
+      template = `${open}<type>${close}${sep}<subject>`;
+      const uniqueTypes = sortedByFrequency(tags.filter((t) => KNOWN_TYPE_SET.has(t.toLowerCase())));
+      if (uniqueTypes.length >= 2) {
+        allowedTypes = uniqueTypes;
+      }
+    } else {
+      scopeMode = 'required';
+      template = `${open}<scope>${close}${sep}<subject>`;
+    }
+  } else {
+    detectedStyle = 'freeform';
+    scopeMode = 'forbidden';
+  }
+
+  const parsedFormat: CommitFormatSpec = {
+    ...(template ? { template } : {}),
+    ...(allowedTypes ? { allowedTypes } : {}),
+    scopeMode,
+    bodyMode,
+    ...(lowercaseSubject ? { lowercaseSubject } : {}),
+    noTrailingPeriod: true,
+  };
+
+  const { text: formattedSamples, count: usedCount } = formatReferenceCommits(samples);
+  const rawExcerpt = [
+    `参考当前仓库最近 ${usedCount} 条历史提交的格式、前缀/标签、语言、单行/多行排版与颗粒度生成提交信息（不要复制历史提交的旧内容或 Antigravity-Session 溯源标记）：`,
+    '',
+    formattedSamples,
+  ].join('\n');
+
+  const previewExcerpt = formattedSamples;
+
+  const hints: string[] = [`参考最近 ${usedCount} 条历史提交`];
+  if (parsedFormat.template) {
+    hints.push(`推测模板：${parsedFormat.template}`);
+  } else if (detectedStyle === 'freeform') {
+    hints.push('风格：自由格式');
+  }
+  if (allowedTypes && allowedTypes.length > 0) {
+    hints.push(`常见标签：${allowedTypes.slice(0, 5).join('/')}`);
+  }
+  if (bodyMode === 'single-line') {
+    hints.push('仅单行');
+  }
+  if (language === 'zh') {
+    hints.push('语言偏好：简体中文');
+  } else if (language === 'en') {
+    hints.push('语言偏好：English');
+  }
+
+  return {
+    sourceFiles: [],
+    source: 'history',
+    rawExcerpt,
+    previewExcerpt,
+    detectedStyle,
+    language,
+    allowSessionTrailer: true,
+    hints,
+    parsedFormat,
+  };
+}
+
+export function resolveCommitRules(
+  repoRoot: string | null,
+  targetFiles: string[],
+  prefs: UserPrefs,
+  recentCommits?: CommitLogEntry[],
+): CommitRuleInfo {
   const source = getCommitRuleSource(prefs);
   const custom = prefs.customCommitRules?.trim();
   if (source === 'global' && custom) {
@@ -634,6 +942,8 @@ export function resolveCommitRules(repoRoot: string | null, targetFiles: string[
   }
 
   if (source === 'project' && repoRoot) return discoverCommitRules(repoRoot, targetFiles);
+
+  if (source === 'history') return describeHistoryCommitRules(recentCommits ?? []);
 
   return describeCommitRules({
     sourceFiles: [],
