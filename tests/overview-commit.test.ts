@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleHookPayload } from '../src/hook/index.js';
-import { commitConversation } from '../src/overview/commit.js';
+import { commitConversation, pushConversation } from '../src/overview/commit.js';
 import { isConversationWindow } from '../src/overview/desktop.js';
 import { generateAiCommitDraft } from '../src/server/ai-draft.js';
 import { runGit } from '../src/shared/git.js';
@@ -184,6 +184,57 @@ describe('desktop overview commit', { timeout: 15000 }, () => {
     await expect(commit()).rejects.toThrow('后台生成');
     expect(generateAiCommitDraft).toHaveBeenCalledTimes(2);
     expect(await git('log', '-1', '--format=%s')).toBe('initial');
+  });
+
+  it('pushes the current branch, sets upstream on first push, and reports up-to-date or errors cleanly', async () => {
+    // Rejects when no remote is configured.
+    await expect(pushConversation(store, 'current', vi.fn())).rejects.toThrow('远端');
+
+    // Rejects detached HEAD.
+    const headSha = await git('rev-parse', 'HEAD');
+    await git('checkout', '--detach', headSha);
+    await expect(pushConversation(store, 'current', vi.fn())).rejects.toThrow('游离');
+    await git('checkout', 'main');
+
+    // Configure a bare remote and verify first push sets upstream.
+    const bare = path.join(dir, 'remote.git');
+    fs.mkdirSync(bare);
+    await runGit(bare, ['init', '--bare', '-b', 'main']);
+    await git('remote', 'add', 'origin', bare);
+
+    const progress = vi.fn();
+    const first = await pushConversation(store, 'current', progress);
+    expect(first.branch).toBe('main');
+    expect(first.setUpstream).toBe(true);
+    expect(first.upToDate).toBe(false);
+    expect(progress).toHaveBeenCalledWith(expect.stringContaining('建立上游'));
+    expect(await git('rev-parse', '--abbrev-ref', '@{u}')).toBe('origin/main');
+
+    // Second push without new commits reports up-to-date.
+    const second = await pushConversation(store, 'current', vi.fn());
+    expect(second.setUpstream).toBe(false);
+    expect(second.upToDate).toBe(true);
+
+    // Commit current session changes, then push them with ahead === 1.
+    await commit();
+    const third = await pushConversation(store, 'current', vi.fn());
+    expect(third.setUpstream).toBe(false);
+    expect(third.ahead).toBe(1);
+    expect(third.upToDate).toBe(false);
+    expect((await runGit(bare, ['rev-parse', 'refs/heads/main'])).stdout.trim()).toBe(await git('rev-parse', 'HEAD'));
+  });
+
+  it('blocks push while a commit is already running on the same repository', async () => {
+    const bare = path.join(dir, 'remote-lock.git');
+    fs.mkdirSync(bare);
+    await runGit(bare, ['init', '--bare', '-b', 'main']);
+    await git('remote', 'add', 'origin', bare);
+
+    vi.mocked(generateAiCommitDraft).mockImplementationOnce(async () => {
+      await expect(pushConversation(store, 'current', vi.fn())).rejects.toThrow('请稍候');
+      return generated;
+    });
+    await commit();
   });
 });
 

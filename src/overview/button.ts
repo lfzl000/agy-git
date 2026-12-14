@@ -1,7 +1,10 @@
 /// <reference lib="dom" />
 
+export type OverviewAction = 'commit' | 'push';
+
 export interface Feedback {
   id: string;
+  action?: OverviewAction;
   state: 'busy' | 'success' | 'error';
   text: string;
 }
@@ -14,6 +17,7 @@ export interface ComposerRepoInfo {
 
 export interface TickResult {
   intent: string;
+  action?: OverviewAction;
   conversationId: string;
   projectHints: string[];
 }
@@ -24,6 +28,7 @@ export function installButton() {
   const texts = {
     zh: {
       buttonTitle: '生成提交信息并本地提交本会话改动，共用文件按行拆分，不推送',
+      pushTitle: '推送当前分支到远端（首次推送自动建立上游）',
       openTitle: '打开完整 Git 面板',
       composerTitle: (repo: ComposerRepoInfo) =>
         `${repo.repoName} (${repo.branch}) · ${repo.repoRoot}\n点击打开 Git 会话管理面板`,
@@ -33,9 +38,12 @@ export function installButton() {
       committing: '正在生成并提交…',
       otherBusy: '其他会话正在处理…',
       idle: '生成并提交本会话改动',
+      pushIdle: '推送',
+      pushing: '推送中…',
     },
     en: {
       buttonTitle: 'Generate a commit message and locally commit this session’s changes (shared files split by line, no push)',
+      pushTitle: 'Push the current branch to remote (sets upstream on first push)',
       openTitle: 'Open full Git panel',
       composerTitle: (repo: ComposerRepoInfo) =>
         `${repo.repoName} (${repo.branch}) · ${repo.repoRoot}\nClick to open Git panel`,
@@ -45,6 +53,8 @@ export function installButton() {
       committing: 'Generating & committing…',
       otherBusy: 'Another session is running…',
       idle: 'Commit Session Changes',
+      pushIdle: 'Push',
+      pushing: 'Pushing…',
     },
   };
   let activeLocale: 'zh' | 'en' = 'zh';
@@ -80,22 +90,56 @@ export function installButton() {
   button.title = texts.zh.buttonTitle;
   button.dataset.testid = 'agy-git-quick-commit';
   button.style.cssText = [
-    'display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;min-height:32px',
+    'display:flex;align-items:center;justify-content:center;gap:6px;flex:1;min-width:0;min-height:32px;padding:0 10px',
     'border-radius:7px;font:inherit;font-size:13px;font-weight:500;cursor:pointer',
     'color:var(--primary,currentColor);border:1px solid color-mix(in srgb,currentColor 18%,transparent)',
     'background:color-mix(in srgb,currentColor 7%,transparent)',
   ].join(';');
-  button.onmouseenter = () => { button.style.background = 'color-mix(in srgb,currentColor 13%,transparent)'; };
+  button.onmouseenter = () => { if (!button.disabled) button.style.background = 'color-mix(in srgb,currentColor 13%,transparent)'; };
   button.onmouseleave = () => { button.style.background = 'color-mix(in srgb,currentColor 7%,transparent)'; };
   const icon = makeIcon('M1 8h3.5m7 0H15M11.5 8a3.5 3.5 0 1 0-7 0 3.5 3.5 0 1 0 7 0', 16, '1.5');
+  icon.style.cssText = 'flex:none';
   const label = document.createElement('span');
+  label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
   button.append(icon, label);
+
+  const pushButton = document.createElement('button');
+  pushButton.type = 'button';
+  pushButton.title = texts.zh.pushTitle;
+  pushButton.dataset.testid = 'agy-git-quick-push';
+  pushButton.style.cssText = [
+    'display:flex;align-items:center;justify-content:center;gap:4px;flex:none;min-height:32px;padding:0 10px',
+    'border-radius:7px;font:inherit;font-size:13px;font-weight:500;white-space:nowrap;cursor:pointer',
+    'color:inherit;border:1px solid color-mix(in srgb,currentColor 16%,transparent)',
+    'background:color-mix(in srgb,currentColor 5%,transparent)',
+  ].join(';');
+  let pushHighlighted = false;
+  const applyPushTone = (hovered: boolean) => {
+    pushButton.style.color = pushHighlighted ? 'var(--primary,currentColor)' : 'inherit';
+    pushButton.style.borderColor = pushHighlighted
+      ? 'color-mix(in srgb,currentColor 22%,transparent)'
+      : 'color-mix(in srgb,currentColor 16%,transparent)';
+    pushButton.style.background = pushHighlighted
+      ? hovered
+        ? 'color-mix(in srgb,currentColor 14%,transparent)'
+        : 'color-mix(in srgb,currentColor 8%,transparent)'
+      : hovered
+        ? 'color-mix(in srgb,currentColor 11%,transparent)'
+        : 'color-mix(in srgb,currentColor 5%,transparent)';
+  };
+  pushButton.onmouseenter = () => { if (!pushButton.disabled) applyPushTone(true); };
+  pushButton.onmouseleave = () => { applyPushTone(false); };
+  const pushIcon = makeIcon('M8 12.75V3.25M4.5 6.75 8 3.25l3.5 3.5', 15, '1.5');
+  pushIcon.style.cssText = 'flex:none';
+  const pushLabel = document.createElement('span');
+  pushButton.append(pushIcon, pushLabel);
+
   const open = document.createElement('button');
   open.type = 'button';
   open.title = texts.zh.openTitle;
   open.setAttribute('aria-label', open.title);
   open.dataset.testid = 'agy-git-open-panel';
-  open.style.cssText = 'display:grid;place-items:center;width:28px;height:30px;border-radius:6px;opacity:.55;cursor:pointer;color:inherit';
+  open.style.cssText = 'display:grid;place-items:center;flex:none;width:28px;height:30px;border-radius:6px;opacity:.55;cursor:pointer;color:inherit';
   open.onmouseenter = () => { open.style.opacity = '1'; };
   open.onmouseleave = () => { open.style.opacity = '.55'; };
   const expand = makeIcon('M7 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9M9 2h5v5M14 2 7 9', 16, '1.5');
@@ -107,7 +151,7 @@ export function installButton() {
   };
   const actions = document.createElement('div');
   actions.style.cssText = 'display:flex;align-items:center;gap:6px';
-  actions.append(button, open);
+  actions.append(button, pushButton, open);
   const note = document.createElement('div');
   note.setAttribute('role', 'status');
   note.style.cssText = 'font-size:12px;line-height:1.5;overflow-wrap:anywhere;margin-top:6px';
@@ -263,7 +307,57 @@ export function installButton() {
     }
   };
 
+  const navLabelRe =
+    /^(?:(?:审查|评审|review)(?:\s*[+-]\d+){0,2}|(?:文件|终端|插件|files?|terminal|plugins?)(?:\s*\d+)?)\s*[>›]?$/i;
+  const dividerBorder = '1px solid color-mix(in srgb,currentColor 9%,transparent)';
+  const isDescendant = (node: Element, ancestor: Element) => {
+    for (let cur = node.parentElement; cur; cur = cur.parentElement) {
+      if (cur === ancestor) return true;
+    }
+    return false;
+  };
+  const findLowestCommonAncestor = (a: Element, b: Element, stop: Element): Element | null => {
+    const ancestors = new Set<Element>();
+    for (let cur: Element | null = a; cur; cur = cur.parentElement) {
+      ancestors.add(cur);
+      if (cur === stop) break;
+    }
+    for (let cur: Element | null = b; cur; cur = cur.parentElement) {
+      if (ancestors.has(cur)) return cur;
+      if (cur === stop) break;
+    }
+    return null;
+  };
+  const findOverviewMount = (
+    panel: Element,
+    host: Element,
+  ): { parent: Element; after: Element | null } => {
+    const candidates = Array.from(panel.querySelectorAll<HTMLElement>('button,a,[role="button"],li,div')).filter((el) => {
+      if (el.closest('[data-agy-ext-root],[data-agy-powertools-root]')) return false;
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      return text.length > 0 && text.length <= 40 && navLabelRe.test(text);
+    });
+    const navItems = candidates.filter((el) => !candidates.some((other) => other !== el && isDescendant(el, other)));
+    if (navItems.length >= 2) {
+      const lca = findLowestCommonAncestor(navItems[0], navItems[navItems.length - 1], panel);
+      if (lca && lca !== panel && lca !== host && lca.parentElement) {
+        return { parent: lca.parentElement, after: lca };
+      }
+      if (lca) {
+        let row: Element = navItems[navItems.length - 1];
+        while (row.parentElement && row.parentElement !== lca) row = row.parentElement;
+        return { parent: lca, after: row };
+      }
+    }
+    return { parent: host, after: null };
+  };
+  const hasBorder = (el: Element | null, side: 'borderTopWidth' | 'borderBottomWidth') =>
+    !!el && parseFloat(getComputedStyle(el)[side] || '0') > 0;
+  const isEmptyDivider = (el: Element | null) =>
+    !!el && (el.tagName === 'HR' || (el.children.length === 0 && !(el.textContent || '').trim()));
+
   let queued = '';
+  let queuedAction: OverviewAction = 'commit';
   let mountedId = '';
   let pendingId = '';
   let expiry: ReturnType<typeof setTimeout>;
@@ -271,8 +365,20 @@ export function installButton() {
     event.stopPropagation();
     if (!event.isTrusted || !button.isConnected || button.disabled || !mountedId || mountedId !== current()) return;
     queued = mountedId;
+    queuedAction = 'commit';
     button.disabled = true;
+    pushButton.disabled = true;
     label.textContent = texts[activeLocale].checking;
+    note.hidden = true;
+  };
+  pushButton.onclick = event => {
+    event.stopPropagation();
+    if (!event.isTrusted || !pushButton.isConnected || pushButton.disabled || !mountedId || mountedId !== current()) return;
+    queued = mountedId;
+    queuedAction = 'push';
+    button.disabled = true;
+    pushButton.disabled = true;
+    pushLabel.textContent = texts[activeLocale].pushing;
     note.hidden = true;
   };
 
@@ -285,6 +391,7 @@ export function installButton() {
     activeLocale = locale === 'en' ? 'en' : 'zh';
     const copy = texts[activeLocale];
     if (button.title !== copy.buttonTitle) button.title = copy.buttonTitle;
+    if (pushButton.title !== copy.pushTitle) pushButton.title = copy.pushTitle;
     if (open.title !== copy.openTitle) {
       open.title = copy.openTitle;
       open.setAttribute('aria-label', copy.openTitle);
@@ -300,33 +407,70 @@ export function installButton() {
     if (!panel) {
       root.remove();
       mountedId = queued = '';
+      queuedAction = 'commit';
       return { intent: '', conversationId: id, projectHints };
     }
-    // Share the native scrolling body with task progress, including when
-    // Powertools is absent or mounts after the first render.
+    // Pin right below the fixed overview navigation list (Review / Files /
+    // Terminal / Plugins) so dynamic Background Tasks & Task Progress sections
+    // below never shift the buttons up and down. Fall back to the scrolling
+    // body when the navigation list is absent (e.g. sub-views).
     const host = Array.from(panel.children).find(child =>
       /^(auto|scroll|overlay)$/.test(getComputedStyle(child).overflowY)) ?? panel;
-    if (host.lastElementChild !== root) {
-      panel.querySelector('[data-agy-ext-root="agy-git"]')?.remove();
-      host.append(root);
+    const mount = findOverviewMount(panel, host);
+    const alreadyMounted = mount.after
+      ? root.parentElement === mount.parent && mount.after.nextElementSibling === root
+      : root.parentElement === mount.parent && mount.parent.lastElementChild === root;
+    if (!alreadyMounted) {
+      for (const stale of Array.from(panel.querySelectorAll('[data-agy-ext-root="agy-git"]'))) {
+        if (stale !== root) stale.remove();
+      }
+      if (mount.after) mount.parent.insertBefore(root, mount.after.nextSibling);
+      else mount.parent.append(root);
+    }
+    if (mount.after) {
+      const next = root.nextElementSibling;
+      root.style.borderTop = hasBorder(mount.after, 'borderBottomWidth') ? 'none' : dividerBorder;
+      root.style.borderBottom =
+        next && !isEmptyDivider(next) && !hasBorder(next, 'borderTopWidth') ? dividerBorder : 'none';
+    } else {
+      root.style.borderTop = dividerBorder;
+      root.style.borderBottom = 'none';
     }
     mountedId = id;
     const intent = queued === id && !inFlight ? queued : '';
+    const intentAction: OverviewAction | undefined = intent ? queuedAction : undefined;
     if (intent) pendingId = intent;
     queued = '';
+    queuedAction = 'commit';
     const info = feedback?.id === id ? feedback : undefined;
     const busy = !!intent || inFlight;
-    const title = intent ? copy.checking : inFlight
-      ? (info ? copy.committing : copy.otherBusy)
-      : copy.idle;
+    const activeAction: OverviewAction | undefined = intentAction ?? (inFlight && info ? (info.action ?? 'commit') : undefined);
+    const title = intentAction === 'commit'
+      ? copy.checking
+      : inFlight
+        ? (info ? (activeAction === 'push' ? copy.idle : copy.committing) : copy.otherBusy)
+        : copy.idle;
+    const pushTitleText = activeAction === 'push' ? copy.pushing : copy.pushIdle;
     if (label.textContent !== title) label.textContent = title;
+    if (pushLabel.textContent !== pushTitleText) pushLabel.textContent = pushTitleText;
     if (button.disabled !== busy) button.disabled = busy;
+    if (pushButton.disabled !== busy) pushButton.disabled = busy;
     button.style.cursor = busy ? 'progress' : 'pointer';
+    pushButton.style.cursor = busy ? 'progress' : 'pointer';
+    button.style.opacity = busy ? '.7' : '1';
+    pushButton.style.opacity = busy ? '.7' : '1';
+    const nextHighlight = !busy && info?.state === 'success' && (info.action ?? 'commit') === 'commit';
+    if (nextHighlight !== pushHighlighted) {
+      pushHighlighted = nextHighlight;
+      applyPushTone(false);
+    }
     const text = intent ? '' : info?.text ?? '';
     if (note.textContent !== text) note.textContent = text;
     if (note.hidden !== !text) note.hidden = !text;
     note.style.color = info?.state === 'error' ? 'var(--error, currentColor)' : 'var(--muted-foreground, currentColor)';
-    return { intent, conversationId: id, projectHints };
+    return intent
+      ? { intent, action: intentAction, conversationId: id, projectHints }
+      : { intent: '', conversationId: id, projectHints };
   }
   return { tick, pending: () => pendingId === current() ? pendingId : '' };
 }

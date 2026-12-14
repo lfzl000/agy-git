@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { projectLines } from '../shared/line-history.js';
 import { prepareSelection, type Selection } from './selection.js';
-import { assertNoOperationInProgress, assertPathInsideRepo, commitFiles, getRepoStatus, runGit } from '../shared/git.js';
+import {
+  assertNoOperationInProgress,
+  assertPathInsideRepo,
+  commitFiles,
+  getRepoStatus,
+  pushRemote,
+  resolvePushRemote,
+  runGit,
+} from '../shared/git.js';
 import { resolveCommitRules } from '../shared/commit-rules.js';
 import type { PluginStore } from '../shared/store.js';
 import { normalizeLocale, type CommitDraft, type UiLocale } from '../shared/types.js';
@@ -25,12 +33,16 @@ function overviewText(locale: UiLocale) {
         specialFile: 'Special files detected; confirm scope in the Git panel',
         invalidSession: 'Unable to identify the current session',
         noRepo: 'No Git repository found for this session',
-        repoBusy: 'Generation or commit already in progress for this repository',
+        repoBusy: 'Generation, commit, or push already in progress for this repository',
+        noCommitsToPush: 'No commits to push on this branch',
+        noRemote: 'No remote configured for this repository',
         sessionModeUnsupported: 'Quick commit needs background generation; select Auto or a background model in Git Settings',
         generating: (branch: string, n: number) => `${branch} · Generating commit message for ${n} ${n === 1 ? 'file' : 'files'}…`,
         generateFailed: 'Generation failed; please try again',
         changedDuringRun: 'Session or changes changed during generation; commit cancelled',
         committing: (branch: string, n: number) => `${branch} · Committing ${n} ${n === 1 ? 'file' : 'files'}…`,
+        pushing: (branch: string, setUpstream: boolean) =>
+          setUpstream ? `${branch} · Pushing and setting upstream…` : `${branch} · Pushing…`,
       }
     : {
         conflicts: '请先解决合并冲突',
@@ -43,12 +55,16 @@ function overviewText(locale: UiLocale) {
         specialFile: '特殊文件请在 Git 面板确认范围',
         invalidSession: '无法识别当前会话',
         noRepo: '未找到本会话的 Git 仓库',
-        repoBusy: '此仓库正在生成或提交，请稍候',
+        repoBusy: '此仓库正在生成、提交或推送，请稍候',
+        noCommitsToPush: '当前分支暂无可推送的提交',
+        noRemote: '当前仓库没有配置任何远端，无法推送',
         sessionModeUnsupported: '概览需要后台生成，请在 Git 设置中选择「自动选择」或指定后台模型',
         generating: (branch: string, n: number) => `${branch} · 正在为 ${n} 个文件生成提交信息…`,
         generateFailed: '生成失败，请重试',
         changedDuringRun: '会话或改动已变化，已取消提交',
         committing: (branch: string, n: number) => `${branch} · 正在提交 ${n} 个文件…`,
+        pushing: (branch: string, setUpstream: boolean) =>
+          setUpstream ? `${branch} · 正在推送并建立上游…` : `${branch} · 正在推送…`,
       };
 }
 
@@ -159,5 +175,55 @@ export async function commitConversation(
   } finally {
     busy.delete(repo);
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+export interface PushConversationResult {
+  branch: string;
+  upstream?: string;
+  setUpstream: boolean;
+  ahead: number;
+  output: string;
+  upToDate: boolean;
+}
+
+export async function pushConversation(
+  store: PluginStore,
+  conversationId: string,
+  progress: (text: string) => void,
+): Promise<PushConversationResult> {
+  const initialLocale = normalizeLocale(store.getPrefs().locale);
+  const initialMsg = overviewText(initialLocale);
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) throw new Error(initialMsg.invalidSession);
+  const ctx = { conversationId, skipRemoteLookup: true };
+  const repo = await resolveTargetRepo(store, undefined, ctx);
+  if (!repo) throw new Error(initialMsg.noRepo);
+  if (busy.has(repo)) throw new Error(initialMsg.repoBusy);
+  busy.add(repo);
+  try {
+    const locale = normalizeLocale(store.getPrefs().locale);
+    const msg = overviewText(locale);
+    const status = await getRepoStatus(repo);
+    if (status.hasConflicts) throw new Error(msg.conflicts);
+    if (status.isDetached) throw new Error(msg.detached);
+    if (status.isInitialCommit) throw new Error(msg.noCommitsToPush);
+    await assertNoOperationInProgress(repo);
+    const setUpstream = !status.upstream;
+    if (setUpstream) {
+      const remote = await resolvePushRemote(repo, status.branch);
+      if (!remote) throw new Error(msg.noRemote);
+    }
+    progress(msg.pushing(status.branch, setUpstream));
+    const output = await pushRemote(repo, setUpstream);
+    return {
+      branch: status.branch,
+      upstream: status.upstream,
+      setUpstream,
+      ahead: status.ahead,
+      output,
+      upToDate: /Everything up-to-date/i.test(output),
+    };
+  } finally {
+    busy.delete(repo);
   }
 }

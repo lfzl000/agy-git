@@ -162,7 +162,7 @@ class FakeElement {
   onclick: ((event: { isTrusted: boolean; preventDefault: () => void; stopPropagation: () => void }) => void) | null = null;
   onmouseenter: (() => void) | null = null;
   onmouseleave: (() => void) | null = null;
-  computedStyle: { display: string; flexDirection: string; overflowY: string } = {
+  computedStyle: { display: string; flexDirection: string; overflowY: string; borderTopWidth?: string; borderBottomWidth?: string } = {
     display: 'block',
     flexDirection: 'row',
     overflowY: 'visible',
@@ -423,5 +423,160 @@ describe('serialized composer badge DOM behavior', () => {
     view.insertBefore(thread, card);
     loc.pathname = '/c/non-git';
     expect(api.tick(undefined, 'zh', null).projectHints).toEqual([]);
+  });
+
+  it('mounts the push button right after the commit button, handles trusted push clicks, and highlights after commit', () => {
+    const { body, api } = createFakeDom('/c/conv-1');
+
+    const panel = new FakeElement('div');
+    panel.setAttribute('data-testid', 'overview-panel');
+    const scrollHost = new FakeElement('div');
+    scrollHost.computedStyle = { display: 'block', flexDirection: 'column', overflowY: 'auto' };
+    panel.append(scrollHost);
+    body.append(panel);
+
+    const initial = api.tick(undefined, 'zh', null);
+    expect(initial.intent).toBe('');
+
+    const root = scrollHost.querySelector('[data-agy-ext-root="agy-git"]');
+    expect(root).not.toBeNull();
+    const actionsRow = root?.children[0];
+    expect(actionsRow?.children.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'agy-git-quick-commit',
+      'agy-git-quick-push',
+      'agy-git-open-panel',
+    ]);
+
+    const commitBtn = body.querySelector('[data-testid="agy-git-quick-commit"]')!;
+    const pushBtn = body.querySelector('[data-testid="agy-git-quick-push"]')!;
+    expect(pushBtn.textContent).toBe('推送');
+    expect(pushBtn.style.color).not.toBe('var(--primary,currentColor)');
+
+    // After a commit succeeds in this session, the push button highlights in primary color.
+    api.tick({ id: 'conv-1', action: 'commit', state: 'success', text: '已提交 abc1234 · feat: demo' }, 'zh', null);
+    expect(pushBtn.style.color).toBe('var(--primary,currentColor)');
+    expect(pushBtn.disabled).toBe(false);
+
+    // Untrusted click is ignored.
+    pushBtn.onclick?.({ isTrusted: false, preventDefault: () => {}, stopPropagation: () => {} });
+    expect(api.tick(undefined, 'zh', null).intent).toBe('');
+    expect(pushBtn.style.color).toBe('inherit');
+
+    // Trusted click queues a push intent and disables both buttons.
+    pushBtn.onclick?.({ isTrusted: true, preventDefault: () => {}, stopPropagation: () => {} });
+    expect(commitBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+    expect(pushBtn.textContent).toBe('推送中…');
+
+    const queuedTick = api.tick(undefined, 'zh', null);
+    expect(queuedTick.intent).toBe('conv-1');
+    expect(queuedTick.action).toBe('push');
+    expect(commitBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+
+    // While push is in-flight, English locale updates labels cleanly.
+    api.tick({ id: 'conv-1', action: 'push', state: 'busy', text: 'main · Pushing…' }, 'en', null);
+    expect(commitBtn.textContent).toBe('Commit Session Changes');
+    expect(pushBtn.textContent).toBe('Pushing…');
+    expect(commitBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+
+    // Once push finishes, both buttons re-enable with idle English labels.
+    api.tick({ id: 'conv-1', action: 'push', state: 'success', text: 'Pushed main (1 commit)' }, 'en', null);
+    expect(pushBtn.textContent).toBe('Push');
+    expect(commitBtn.disabled).toBe(false);
+    expect(pushBtn.disabled).toBe(false);
+    expect(pushBtn.style.color).toBe('inherit');
+  });
+
+  it('pins the action bar right below the fixed overview nav items and above dynamic task sections', () => {
+    const { body, api } = createFakeDom('/c/conv-1');
+
+    // Case 1: nav section lives inside the scrolling body alongside Background Tasks and Task Progress.
+    const panel = new FakeElement('div');
+    panel.setAttribute('data-testid', 'overview-panel');
+    const header = new FakeElement('div');
+    header.textContent = '概览';
+    const scrollHost = new FakeElement('div');
+    scrollHost.computedStyle = { display: 'block', flexDirection: 'column', overflowY: 'auto' };
+
+    const nav = new FakeElement('div');
+    nav.computedStyle = { display: 'block', flexDirection: 'column', overflowY: 'visible', borderBottomWidth: '1px' };
+    for (const label of ['审查 +303 -19', '文件', '终端', '插件']) {
+      const btn = new FakeElement('button');
+      btn.textContent = label;
+      nav.append(btn);
+    }
+    const bgTasks = new FakeElement('div');
+    bgTasks.textContent = '后台任务 1';
+    const progress = new FakeElement('div');
+    progress.textContent = '任务进度 4/4';
+    scrollHost.append(nav, bgTasks, progress);
+    panel.append(header, scrollHost);
+    body.append(panel);
+
+    api.tick(undefined, 'zh', null);
+    const root = scrollHost.querySelector('[data-agy-ext-root="agy-git"]')!;
+    expect(scrollHost.children).toEqual([nav, root, bgTasks, progress]);
+    expect(root.style.borderTop).toBe('none');
+    expect(root.style.borderBottom).toContain('1px solid');
+
+    // Removing Background Tasks and growing Task Progress keeps root fixed right after nav.
+    bgTasks.remove();
+    const extraStep = new FakeElement('div');
+    extraStep.textContent = 'Review auth token refresh flow';
+    progress.append(extraStep);
+    api.tick(undefined, 'zh', null);
+    expect(scrollHost.children).toEqual([nav, root, progress]);
+
+    // Case 2: nav section is a direct child of panel before the scrolling body (English labels).
+    panel.remove();
+    const panel2 = new FakeElement('div');
+    panel2.setAttribute('data-testid', 'overview-panel');
+    const header2 = new FakeElement('div');
+    header2.textContent = 'Overview';
+    const nav2 = new FakeElement('div');
+    for (const label of ['Review +12 -3', 'Files', 'Terminal', 'Plugins']) {
+      const btn = new FakeElement('button');
+      btn.textContent = label;
+      nav2.append(btn);
+    }
+    const scrollHost2 = new FakeElement('div');
+    scrollHost2.computedStyle = { display: 'block', flexDirection: 'column', overflowY: 'auto', borderTopWidth: '1px' };
+    const tasks2 = new FakeElement('div');
+    tasks2.textContent = 'Task Progress 2/4';
+    scrollHost2.append(tasks2);
+    panel2.append(header2, nav2, scrollHost2);
+    body.append(panel2);
+
+    api.tick(undefined, 'en', null);
+    const root2 = panel2.querySelector('[data-agy-ext-root="agy-git"]')!;
+    expect(panel2.children).toEqual([header2, nav2, root2, scrollHost2]);
+    expect(root2.style.borderTop).toContain('1px solid');
+    expect(root2.style.borderBottom).toBe('none');
+
+    // Case 3: flat nav rows directly inside the scrolling host (no wrapper around nav rows).
+    panel2.remove();
+    const panel3 = new FakeElement('div');
+    panel3.setAttribute('data-testid', 'overview-panel');
+    const scrollHost3 = new FakeElement('div');
+    scrollHost3.computedStyle = { display: 'block', flexDirection: 'column', overflowY: 'auto' };
+    const r1 = new FakeElement('button');
+    r1.textContent = '审查 +1 -0';
+    const r2 = new FakeElement('button');
+    r2.textContent = '文件';
+    const r3 = new FakeElement('button');
+    r3.textContent = '终端';
+    const r4 = new FakeElement('button');
+    r4.textContent = '插件';
+    const bg3 = new FakeElement('div');
+    bg3.textContent = '后台任务 1';
+    scrollHost3.append(r1, r2, r3, r4, bg3);
+    panel3.append(scrollHost3);
+    body.append(panel3);
+
+    api.tick(undefined, 'zh', null);
+    const root3 = scrollHost3.querySelector('[data-agy-ext-root="agy-git"]')!;
+    expect(scrollHost3.children).toEqual([r1, r2, r3, r4, root3, bg3]);
   });
 });

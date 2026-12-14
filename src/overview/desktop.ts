@@ -2,8 +2,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { installButton, type Feedback, type TickResult } from './button.js';
-import { commitConversation } from './commit.js';
+import { installButton, type Feedback, type OverviewAction, type TickResult } from './button.js';
+import { commitConversation, pushConversation } from './commit.js';
 import { createComposerRepoTracker } from './repo-info.js';
 import { PluginStore } from '../shared/store.js';
 import { normalizeLocale } from '../shared/types.js';
@@ -64,15 +64,37 @@ async function attach(socket: WebSocket, store: PluginStore) {
   let lastHintsKey = '';
   let feedback: Feedback | undefined;
   let hideAt = 0;
-  async function run(id: string) {
+  async function run(id: string, action: OverviewAction = 'commit') {
     const locale = normalizeLocale(store.getPrefs().locale);
-    const progress = (text: string) => { feedback = { id, state: 'busy', text }; };
+    const progress = (text: string) => { feedback = { id, action, state: 'busy', text }; };
+    if (action === 'push') {
+      progress(locale === 'en' ? 'Pushing…' : '正在推送…');
+      try {
+        const result = await pushConversation(store, id, progress);
+        const text = result.upToDate
+          ? (locale === 'en' ? `${result.branch} is already up to date` : `${result.branch} 已是最新，无需推送`)
+          : result.ahead > 0
+            ? (locale === 'en'
+                ? `Pushed ${result.branch} (${result.ahead} ${result.ahead === 1 ? 'commit' : 'commits'})`
+                : `已推送 ${result.branch}（${result.ahead} 个提交）`)
+            : result.setUpstream
+              ? (locale === 'en' ? `Pushed ${result.branch} and set upstream` : `已推送 ${result.branch} 并建立上游`)
+              : (locale === 'en' ? `Pushed ${result.branch}` : `已推送 ${result.branch}`);
+        feedback = { id, action, state: 'success', text };
+      } catch (error) {
+        const text = error instanceof Error ? error.message : (locale === 'en' ? 'Push failed' : '推送失败');
+        feedback = { id, action, state: 'error', text: text.slice(0, 240) };
+      }
+      hideAt = Date.now() + 15000;
+      return;
+    }
     progress(locale === 'en' ? 'Checking changes…' : '正在检查改动…');
     try {
       const result = await commitConversation(store, id, progress,
         async () => await evaluate('agyGit.pending()') === id);
       feedback = {
         id,
+        action,
         state: 'success',
         text: locale === 'en'
           ? `Committed ${result.shortHash} · ${result.subject}`
@@ -80,7 +102,7 @@ async function attach(socket: WebSocket, store: PluginStore) {
       };
     } catch (error) {
       const text = error instanceof Error ? error.message : (locale === 'en' ? 'Commit failed' : '提交失败');
-      feedback = { id, state: 'error', text: text.slice(0, 240) };
+      feedback = { id, action, state: 'error', text: text.slice(0, 240) };
     }
     hideAt = Date.now() + 15000;
   }
@@ -92,6 +114,7 @@ async function attach(socket: WebSocket, store: PluginStore) {
       `agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)}, ${JSON.stringify(repo)})`,
     );
     let intent = state?.intent || '';
+    let intentAction: OverviewAction = state?.action === 'push' ? 'push' : 'commit';
     const nextConvId = state?.conversationId || '';
     const nextHints = Array.isArray(state?.projectHints) ? state.projectHints : [];
     const nextHintsKey = nextHints.join('\0');
@@ -109,10 +132,13 @@ async function attach(socket: WebSocket, store: PluginStore) {
         state = await evaluate<TickResult>(
           `agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)}, ${JSON.stringify(repo)})`,
         );
-        if (!intent && state?.intent) intent = state.intent;
+        if (!intent && state?.intent) {
+          intent = state.intent;
+          intentAction = state.action === 'push' ? 'push' : 'commit';
+        }
       }
     }
-    if (intent && feedback?.state !== 'busy') void run(intent);
+    if (intent && feedback?.state !== 'busy') void run(intent, intentAction);
     await delay(600);
   }
 }
