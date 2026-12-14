@@ -1,8 +1,13 @@
+import { MoreActions } from './Controls';
 import React from 'react';
 import type { CommitRuleInfo } from '../../shared/types';
 import { Icon, IconLabel } from './Icon';
 
 export interface CommitBoxProps {
+  stagedOnly: boolean;
+  staleDraft: boolean;
+  onChangeScope: (mode: 'selected' | 'staged') => void;
+  onCancelGeneration: () => void;
   message: string;
   onChangeMessage: (val: string) => void;
   selectedCount: number;
@@ -34,6 +39,10 @@ export interface CommitBoxProps {
  * file list that disappears above it.
  */
 export function CommitBox({
+  stagedOnly,
+  staleDraft,
+  onChangeScope,
+  onCancelGeneration,
   message,
   onChangeMessage,
   selectedCount,
@@ -53,6 +62,8 @@ export function CommitBox({
   canCommit,
   canAmend,
 }: CommitBoxProps) {
+  const [collapsed, setCollapsed] = React.useState(false);
+  const count = stagedOnly ? stagedCount : selectedCount;
   const firstLineLen = (message.split(/\r?\n/)[0] ?? '').length;
   const trailerForbidden = commitRules?.source === 'global' && !commitRules.allowSessionTrailer;
   const isMessageEmpty = !message.trim();
@@ -65,118 +76,159 @@ export function CommitBox({
       ? '生成并提交中…'
       : '生成草稿中…'
     : !canCommit
-      ? '暂无可提交文件'
+      ? staleDraft
+        ? '请确认草稿范围'
+        : count
+          ? '请先解决冲突'
+          : '暂无可提交文件'
       : isMessageEmpty
-        ? 'AI 生成并提交'
+        ? `生成并提交 (${count})`
         : commitModeLabel;
 
-  const primaryTitle = !canCommit
-    ? '请先勾选文件或暂存更改'
-    : isMessageEmpty
-      ? `已选 ${selectedCount} 个文件，已暂存 ${stagedCount} 个文件；提交信息为空时会先生成再提交`
-      : `已选 ${selectedCount} 个文件，已暂存 ${stagedCount} 个文件（⌘/Ctrl + Enter 提交）`;
+  const primaryTitle = staleDraft
+    ? '请重新生成或编辑草稿以确认当前范围'
+    : !canCommit
+      ? '请先选择文件并解决冲突'
+      : commitModeLabel + (isMessageEmpty ? '，将先生成再提交' : '（⌘/Ctrl + Enter 提交）');
 
   return (
     <section className="commit-card">
       <div className="commit-header">
-        <div className="commit-header__meta">
-          {message.length > 0 && onClear && (
-            <button
-              type="button"
-              className="btn btn-xs btn-ghost"
-              disabled={busy || aiGenerating}
-              title="清空提交信息与草稿"
-              onClick={onClear}
-            >
-              清空
-            </button>
-          )}
-          <span className={`char-count ${firstLineLen > 72 ? 'warn' : ''}`}>
-            首行 {firstLineLen} 字
-          </span>
-        </div>
-      </div>
-
-      <textarea
-        className="commit-textarea"
-        placeholder="提交信息（留空时点提交会自动生成）"
-        value={message}
-        disabled={busy || aiGenerating}
-        onChange={(e) => onChangeMessage(e.target.value)}
-        onKeyDown={(e) => {
-          if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canCommit && !busy && !aiGenerating) {
-            e.preventDefault();
-            onCommit();
-          }
-        }}
-      />
-
-      <div className="commit-actions">
-        <label className="checkbox-label" title={trailerForbidden ? '全局规则禁用了溯源标记' : undefined}>
-          <input
-            type="checkbox"
-            checked={includeTrailer && !trailerForbidden}
-            disabled={busy || aiGenerating || trailerForbidden}
-            onChange={(e) => onToggleTrailer(e.target.checked)}
-          />
-          <span>溯源标记</span>
-        </label>
-
-        {onAmendCommit && (
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            disabled={busy || aiGenerating || !canCommit || !canAmend || isMessageEmpty}
-            title={
-              !canAmend
-                ? '当前分支还没有任何提交，无法修正'
-                : isMessageEmpty
-                  ? '修正上一次提交需要填写新的提交信息（会替换原信息）'
-                  : '把提交框的内容并入上一次提交（git commit --amend）'
-            }
-            onClick={onAmendCommit}
-          >
-            <IconLabel name="check">修正上次提交</IconLabel>
-          </button>
-        )}
-
-        <div className="commit-actions__spacer" />
-
-        <div className="commit-actions__generate">
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            disabled={busy || aiGenerating}
-            title="根据当前提交规则与会话上下文即时生成本地草稿"
-            onClick={onFastDraft}
-          >
-            <IconLabel name="sparkle">快速草稿</IconLabel>
-          </button>
-          <button
-            type="button"
-            className="btn btn-xs"
-            disabled={busy || aiGenerating}
-            title="发送到当前会话并由最快模型 (flash_lite) 生成草稿并回填（不自动提交）"
-            onClick={onAiGenerate}
-          >
-            <IconLabel name="sparkle">AI 生成</IconLabel>
-          </button>
-        </div>
-
         <button
           type="button"
-          className="btn btn-commit-primary"
-          disabled={busy || aiGenerating || !canCommit}
-          title={primaryTitle}
-          onClick={onCommit}
+          className="btn btn-xs btn-ghost"
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? '展开提交框' : '折叠提交框'}
+          onClick={() => setCollapsed(!collapsed)}
         >
-          <Icon
-            name={!canCommit ? 'check' : isMessageEmpty || aiGenerating ? 'sparkle' : 'check'}
-            className="icon--button"
-          />
-          <span>{primaryLabel}</span>
+          <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} />
+          提交
         </button>
+        <select
+          className="history-select"
+          aria-label="提交和草稿范围"
+          disabled={busy || aiGenerating}
+          value={stagedOnly ? 'staged' : 'selected'}
+          onChange={(e) => onChangeScope(e.target.value === 'staged' ? 'staged' : 'selected')}
+        >
+          <option value="selected">所选文件 ({selectedCount})</option>
+          <option value="staged">已暂存 ({stagedCount})</option>
+        </select>
+        {aiGenerating && (
+          <button className="btn btn-xs" type="button" onClick={onCancelGeneration}>
+            取消生成
+          </button>
+        )}
+        {!collapsed && !aiGenerating && (
+          <div className="commit-header__meta">
+            {message.length > 0 && onClear && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={busy || aiGenerating}
+                title="清空提交信息与草稿"
+                onClick={onClear}
+              >
+                清空
+              </button>
+            )}
+            <span
+              className={`char-count ${firstLineLen > 72 ? 'warn' : ''}`}
+              title="首行字符数（建议不超过 72）"
+            >
+              {firstLineLen}/72
+            </span>
+          </div>
+        )}
       </div>
+      {!collapsed && (
+        <>
+          {staleDraft && (
+            <div className="notice notice-warn" role="alert">
+              范围已变化，请重新生成或编辑草稿后提交。
+            </div>
+          )}
+          <textarea
+            className="commit-textarea"
+            placeholder="提交信息（⌘Enter 提交，留空自动生成）"
+            value={message}
+            disabled={busy || aiGenerating}
+            onChange={(e) => onChangeMessage(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && canCommit && !busy && !aiGenerating) {
+                e.preventDefault();
+                onCommit();
+              }
+            }}
+          />
+
+          <div className="commit-actions">
+            <label className="checkbox-label" title={trailerForbidden ? '全局规则禁用了溯源标记' : undefined}>
+              <input
+                type="checkbox"
+                checked={includeTrailer && !trailerForbidden}
+                disabled={busy || aiGenerating || trailerForbidden}
+                onChange={(e) => onToggleTrailer(e.target.checked)}
+              />
+              <span>溯源标记</span>
+            </label>
+
+            {onAmendCommit && (
+              <MoreActions label="更多提交操作" disabled={busy || aiGenerating}>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  disabled={busy || aiGenerating || !canCommit || !canAmend || isMessageEmpty}
+                  title={
+                    !canAmend
+                      ? '当前分支还没有任何提交，无法修正'
+                      : isMessageEmpty
+                        ? '修正上一次提交需要填写新的提交信息（会替换原信息）'
+                        : '把提交框的内容并入上一次提交（git commit --amend）'
+                  }
+                  onClick={onAmendCommit}
+                >
+                  <IconLabel name="check">修正上次提交</IconLabel>
+                </button>
+              </MoreActions>
+            )}
+
+            <div className="commit-actions__spacer" />
+
+            <div className="commit-actions__generate">
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={busy || aiGenerating || !count}
+                title="根据当前提交规则与会话上下文即时生成本地草稿"
+                onClick={onFastDraft}
+              >
+                <IconLabel name="zap">快速草稿</IconLabel>
+              </button>
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                disabled={busy || aiGenerating || !count}
+                title="发送到当前会话并由最快模型 (flash_lite) 生成草稿并回填（不自动提交）"
+                onClick={onAiGenerate}
+              >
+                <IconLabel name="sparkle">AI 生成</IconLabel>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-commit-primary"
+              disabled={busy || aiGenerating || !canCommit}
+              title={primaryTitle}
+              onClick={onCommit}
+            >
+              <Icon name="check" className="icon--button" />
+              <span>{primaryLabel}</span>
+            </button>
+          </div>
+        </>
+      )}
     </section>
   );
 }

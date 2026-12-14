@@ -50,7 +50,7 @@ describe('overview wiring', () => {
   it('shows the commit file diff as an overlay even in a two-pane layout', () => {
     expect(APP).toMatch(/mode === 'narrow' \|\| diffDrawer\.overlay/);
     // A commit diff has no staged/worktree sides to switch between.
-    expect(APP).toMatch(/canToggleStaged=\{Boolean\(diffDrawer\.filePath\) && !diffDrawer\.overlay\}/);
+    expect(APP).toMatch(/canToggleStaged=\{Boolean\(diffDrawer\.filePath\) && !diffDrawer\.overlay && mixedDiff\}/);
   });
 
   it('draws every lane instead of clamping the gutter', () => {
@@ -70,7 +70,7 @@ describe('overview wiring', () => {
     // The auto-select effect must not steal the selection back to the newest
     // commit every time a page loads.
     expect(APP).toMatch(
-      /if \(selectedRef && overviewEntries\.some\(\(entry\) => entry\.hash === selectedRef\)\) return;/,
+      /if \(selectedRef && filteredEntries\.some\(\(entry\) => entry\.hash === selectedRef\)\) return;/,
     );
   });
 });

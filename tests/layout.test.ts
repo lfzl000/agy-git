@@ -44,3 +44,8 @@ describe('panel layout mode', () => {
     expect(modeOf(at(1400))).toBe('wide');
   });
 });
+
+it('uses a drawer when a stacked diff would displace the list', () => {
+  expect(modeOf({width: 680, height: 460})).toBe('narrow');
+  expect(modeOf({width: 680, height: 750})).toBe('stacked');
+});

@@ -65,7 +65,7 @@ export function Header({ repo, busy, onRefresh, onSync }: HeaderProps) {
             disabled={busy}
             onClick={onRefresh}
           >
-            <Icon name="refresh" />
+            <Icon name="refresh" className={busy ? "icon--spin" : undefined} />
           </button>
 
           {/* Fetch / pull / push are the three remote actions a user reaches
@@ -95,12 +95,12 @@ export function Header({ repo, busy, onRefresh, onSync }: HeaderProps) {
               }
               onClick={() => onSync('pull')}
             >
-              <Icon name="arrow-down" className="icon--button sync-btn__icon--merge" />
+              <Icon name="pull" className="icon--button" />
               <span>拉取</span>
             </button>
             <button
               type="button"
-              className="sync-btn sync-btn--primary"
+              className={`sync-btn${repo && repo.ahead > 0 ? ' sync-btn--primary' : ''}`}
               disabled={!repo || busy || repo.isInitialCommit}
               title={
                 repo?.upstream ? `推送到 ${repo.upstream}` : '推送并设置 origin 上游'

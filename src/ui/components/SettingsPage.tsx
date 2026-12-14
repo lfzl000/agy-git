@@ -27,11 +27,10 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
   const rulesChanged = value.trim() !== customCommitRules;
   const changed = source !== savedSource || rulesChanged;
   const needsGlobalRules = source === 'global' && !value.trim();
-  const projectPreview = savedSource !== 'project'
-    ? '保存后显示当前仓库的项目规则。'
-    : !commitRules
-      ? '打开 Git 仓库后可查看项目规则。'
-      : commitRules.previewExcerpt || (commitRules.sourceFiles.length > 0
+  const projectPreview = !commitRules
+    ? '打开 Git 仓库后可查看项目规则。'
+    : commitRules.previewExcerpt ||
+      (commitRules.sourceFiles.length > 0
         ? '当前仓库暂无可预览的提交规范。'
         : `当前仓库未配置提交规则，使用默认规则。\n${DEFAULT_COMMIT_RULES_TEXT}`);
 
@@ -74,7 +73,9 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
         </fieldset>
         {source === 'global' ? (
           <>
-            <label className="settings-label" htmlFor="custom-commit-rules">自定义提交规则</label>
+            <label className="settings-label" htmlFor="custom-commit-rules">
+              自定义提交规则
+            </label>
             <textarea
               id="custom-commit-rules"
               className="commit-textarea"
@@ -94,9 +95,31 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
             {source === 'default' ? DEFAULT_COMMIT_RULES_TEXT : projectPreview}
           </div>
         )}
-        {error && <div className="overlay__error" role="alert">{error}</div>}
+        {error && (
+          <div className="overlay__error" role="alert">
+            {error}
+          </div>
+        )}
         <div className="settings-actions">
-          <button type="submit" className="btn btn-sm btn-primary" disabled={!changed || needsGlobalRules || saving || busy}>
+          {changed && (
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
+              disabled={saving}
+              onClick={() => {
+                setDraft(null);
+                setDraftSource(null);
+                setError('');
+              }}
+            >
+              撤销未保存修改
+            </button>
+          )}
+          <button
+            type="submit"
+            className="btn btn-sm btn-primary"
+            disabled={!changed || needsGlobalRules || saving || busy}
+          >
             {saving ? '保存中…' : '保存'}
           </button>
         </div>

@@ -1,3 +1,4 @@
+import { Modal } from './Controls';
 import React from 'react';
 import { DiffBody } from './DiffBody';
 
@@ -23,7 +24,7 @@ export function DiffDrawer({
   onClose,
 }: DiffDrawerProps) {
   return (
-    <div className="diff-overlay" onClick={onClose}>
+    <Modal drawer label={title} onClose={onClose}>
       <div className="diff-panel" onClick={(e) => e.stopPropagation()}>
         <div className="diff-header">
           <span className="diff-title" title={title}>
@@ -31,11 +32,7 @@ export function DiffDrawer({
           </span>
           <div className="row-actions">
             {canToggleStaged && onToggleStaged && (
-              <button
-                type="button"
-                className="btn btn-xs"
-                onClick={() => onToggleStaged(!stagedMode)}
-              >
+              <button type="button" className="btn btn-xs" onClick={() => onToggleStaged(!stagedMode)}>
                 {stagedMode ? '切到工作区 Diff' : '切到暂存区 Diff'}
               </button>
             )}
@@ -51,6 +48,6 @@ export function DiffDrawer({
         </div>
         <DiffBody diffText={diffText} loading={loading} />
       </div>
-    </div>
+    </Modal>
   );
 }

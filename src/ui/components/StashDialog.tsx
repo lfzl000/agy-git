@@ -6,6 +6,7 @@
  * click away without giving the shelf a permanent column of its own (which is
  * what the old one-column layout did, below the branch list).
  */
+import { Modal } from './Controls';
 import React, { useState } from 'react';
 import type { StashEntry } from '../../shared/types';
 import { formatAbsoluteTime, formatRelativeTime } from '../time';
@@ -31,19 +32,17 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
   };
 
   return (
-    <div className="overlay" onClick={onClose}>
+    <Modal label="暂存栈" busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--stash"
-        role="dialog"
-        aria-modal="true"
-        aria-label="暂存栈"
+
         onClick={(event) => event.stopPropagation()}
       >
         <div className="overlay__header">
           <span className="diff-title overlay__title">
             <IconLabel name="stash">暂存栈 ({stashes.length})</IconLabel>
           </span>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
             关闭
           </button>
         </div>
@@ -125,6 +124,6 @@ export function StashDialog({ stashes, busy, onPush, onPop, onDrop, onClose }: S
           </div>
         )}
       </div>
-    </div>
+    </Modal>
   );
 }

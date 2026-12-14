@@ -48,6 +48,7 @@ export function CommitGraph({ row, lanes, rowHeight, active }: CommitGraphProps)
       className="commit-graph"
       width={width}
       height={rowHeight}
+      preserveAspectRatio="none"
       viewBox={`0 0 ${width} ${rowHeight}`}
       aria-hidden="true"
       focusable="false"

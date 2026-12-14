@@ -45,7 +45,7 @@ export function modeOf(layout: PanelLayout): PanelMode {
   // keeps the mode monotonic along the width axis: if 0 read "stacked", the
   // sequence 0 → stacked, 1 → narrow would step backwards.
   if (layout.width > WIDE_BP) return 'wide';
-  if (layout.width > COMPACT_BP) return 'stacked';
+  if (layout.width > COMPACT_BP && layout.height >= 700) return 'stacked';
   return 'narrow';
 }
 

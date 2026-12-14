@@ -57,7 +57,7 @@ export function SplitHandle({ direction, split, container }: SplitHandleProps) {
       if (event.button !== 0) return;
       if (!container) return;
       event.preventDefault();
-      dragRef.current = { rect: container.getBoundingClientRect() };
+      dragRef.current = { rect: (event.currentTarget.parentElement ?? container).getBoundingClientRect() };
 
       const move = (event: PointerEvent) => onPointerMove(event);
       const stop = () => endDrag();

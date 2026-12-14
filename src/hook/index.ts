@@ -16,6 +16,7 @@ export interface HookToolCall {
 export interface HookPayload {
   hookEventName?: string;
   conversationId?: string;
+  projectId?: string;
   cwd?: string;
   workspacePaths?: string[];
   transcriptPath?: string;
@@ -128,26 +129,28 @@ export async function handleHookPayload(
   const eventName = payload.hookEventName ?? '';
   const conversationId = payload.conversationId?.trim();
 
-  const candidateDir =
-    (typeof payload.cwd === 'string' && payload.cwd.trim()) ||
-    (Array.isArray(payload.workspacePaths) && payload.workspacePaths[0]) ||
-    '';
+  // The hook process may start in the plugin checkout. Only use paths supplied
+  // by the host, which can legitimately include this checkout during development.
+  const cwd = payload.cwd?.trim();
+  const workspaces = (payload.workspacePaths ?? []).filter((p) => typeof p === 'string' && path.isAbsolute(p));
+  const candidateDir = cwd && path.isAbsolute(cwd) &&
+    (!workspaces.length || workspaces.some((root) => cwd === root || cwd.startsWith(root + path.sep)))
+    ? cwd
+    : workspaces[0];
+  if (!candidateDir) {
+    if (conversationId) store.updateRuntime({ activeConversationId: conversationId });
+    return {};
+  }
 
-  // Never adopt the plugin's own checkout as the user's workspace.
-  const usableDir = candidateDir && !isPluginRoot(candidateDir) ? candidateDir : '';
-  const repoRoot = usableDir ? await findRepoRoot(usableDir) : null;
-  const projectId = process.env.ANTIGRAVITY_PROJECT_ID?.trim();
-
-  // `null` rather than `undefined` when nothing was found: the hook *did* look,
-  // and saying so is what lets the panel drop a repository the session has left
-  // instead of reporting it forever. `undefined` would read as "no opinion".
+  const repoRoot = await findRepoRoot(candidateDir);
   store.updateRuntime({
-    activeRepoRoot: repoRoot ?? (candidateDir ? null : undefined),
-    activeWorkspacePath: usableDir || null,
-    activeConversationId: conversationId ?? undefined,
-    activeRepoConvId: repoRoot ? (conversationId ?? null) : null,
-    projectId: projectId || undefined,
-    conversationIdForRepo: conversationId ?? undefined,
+    activeRepoRoot: repoRoot,
+    activeWorkspacePath: candidateDir,
+    activeConversationId: conversationId,
+    activeRepoConvId: conversationId,
+    // The process environment may identify a sidecar shared by all projects.
+    projectId: payload.projectId?.trim(),
+    conversationIdForRepo: conversationId,
   });
 
   if (!repoRoot || !conversationId) {
@@ -218,35 +221,6 @@ export async function handleHookPayload(
   }
 
   return {};
-}
-
-/**
- * The plugin's own installation directory.
- *
- * The plugin is commonly installed as a symlink into the very repository it is
- * being developed in, so its root is a perfectly valid Git repository. If a
- * hook ever reported it as the session's workspace, the panel would follow the
- * plugin's checkout instead of the user's project — and that is a mistake that
- * looks like "the panel opened the wrong repo" rather than like a path bug.
- */
-function pluginRootReal(): string | null {
-  const entry = process.argv[1];
-  if (!entry) return null;
-  try {
-    return fs.realpathSync(path.resolve(path.dirname(entry), '..'));
-  } catch {
-    return null;
-  }
-}
-
-function isPluginRoot(candidateDir: string): boolean {
-  const root = pluginRootReal();
-  if (!root) return false;
-  try {
-    return fs.realpathSync(candidateDir) === root;
-  } catch {
-    return false;
-  }
 }
 
 async function readStdinText(): Promise<string> {

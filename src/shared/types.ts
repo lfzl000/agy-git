@@ -84,6 +84,8 @@ export interface CommitRuleInfo {
 }
 
 export interface CommitDraft {
+  requestId?: string;
+  stagedOnly?: boolean;
   message: string;
   targetSessionId?: string;
   files?: string[];
@@ -257,6 +259,7 @@ export interface PanelData {
   recentRepos: string[];
   sessions: SessionChangeGroup[];
   commitRules: CommitRuleInfo | null;
+  projectRules?: CommitRuleInfo;
   draft: CommitDraft | null;
   branches: BranchInfo[];
   stashes: StashEntry[];

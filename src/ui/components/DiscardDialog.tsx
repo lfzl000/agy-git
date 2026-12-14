@@ -11,6 +11,7 @@
  * action in the panel that can destroy an afternoon of work in one click, and a
  * count alone does not tell the user whether their file is in the set.
  */
+import { Modal } from './Controls';
 import React from 'react';
 import { Icon } from './Icon';
 
@@ -23,19 +24,12 @@ export interface DiscardDialogProps {
   onClose: () => void;
 }
 
-const MAX_LISTED = 40;
-
 export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: DiscardDialogProps) {
-  const listed = paths.slice(0, MAX_LISTED);
-  const hidden = paths.length - listed.length;
-
   return (
-    <div className="overlay" onClick={onClose}>
+    <Modal label="放弃工作区改动" busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
-        role="dialog"
-        aria-modal="true"
-        aria-label="放弃工作区改动"
+
         onClick={(event) => event.stopPropagation()}
       >
         <div className="overlay__header">
@@ -43,7 +37,7 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
             <Icon name="discard" className="icon--inline" />
             放弃工作区改动
           </span>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
             关闭
           </button>
         </div>
@@ -55,12 +49,11 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
           </p>
 
           <div className="overlay__danger">
-            <span className="overlay__danger-title">以下文件会回到已提交/已暂存的状态</span>
+            <span className="overlay__danger-title">将还原或删除以下文件</span>
             <ul className="overlay__file-list">
-              {listed.map((path) => (
+              {paths.map((path) => (
                 <li key={path}>{path}</li>
               ))}
-              {hidden > 0 && <li>…还有 {hidden} 个文件</li>}
             </ul>
           </div>
 
@@ -68,7 +61,7 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
         </div>
 
         <div className="overlay__footer">
-          <button type="button" className="btn btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
             取消
           </button>
           <button
@@ -81,6 +74,6 @@ export function DiscardDialog({ paths, keepStaged, busy, onConfirm, onClose }: D
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }

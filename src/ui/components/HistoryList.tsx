@@ -11,21 +11,17 @@ import type { CommitLogEntry } from '../../shared/types';
 import { formatAbsoluteTime, formatRelativeTime } from '../time';
 import { CommitGraph } from './CommitGraph';
 import { graphWidth, layoutGraph, LANE_W, type GraphRow } from '../graph';
-import {
-  EMPTY_HISTORY_FILTER,
-  listAuthors,
-  type HistoryFilter,
-  type HistorySince,
-} from '../history';
+import { EMPTY_HISTORY_FILTER, listAuthors, type HistoryFilter, type HistorySince } from '../history';
 
 /** Row height in px. Mirrored by `.commit-row` in styles.css — the virtual
  *  window maths depends on the two agreeing exactly. */
-export const COMMIT_ROW_H = 30;
+export const COMMIT_ROW_H = 48;
 /** Rows mounted above and below the viewport. */
 const OVERSCAN = 8;
 
 export interface HistoryListProps {
   entries: CommitLogEntry[];
+  allEntries: CommitLogEntry[];
   filter: HistoryFilter;
   onFilterChange: (next: HistoryFilter) => void;
   selectedHash: string | null;
@@ -70,6 +66,7 @@ function visibleRange(tops: number[], scrollTop: number, height: number, total: 
 
 export function HistoryList({
   entries,
+  allEntries,
   filter,
   onFilterChange,
   selectedHash,
@@ -89,7 +86,7 @@ export function HistoryList({
   // clamping the gutter width instead would draw two branches on top of each
   // other. Only the palette index wraps (see `CommitGraph`).
   const lanes = useMemo(() => graphWidth(rows), [rows]);
-  const authors = useMemo(() => listAuthors(entries), [entries]);
+  const authors = useMemo(() => listAuthors(allEntries), [allEntries]);
   const tops = useMemo(() => rows.map((_, i) => i * COMMIT_ROW_H), [rows.length]);
 
   // A layout effect, not a callback ref: a callback ref is a new function on
@@ -105,6 +102,11 @@ export function HistoryList({
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setScrollTop(0);
+  }, [filter]);
 
   const total = entries.length;
   const { first, last } = total > 0 ? visibleRange(tops, scrollTop, viewportH, total) : { first: 0, last: -1 };
@@ -160,82 +162,76 @@ export function HistoryList({
         )}
       </div>
 
-      {total === 0 ? (
-        <div className="history-empty">{emptyHint}</div>
-      ) : (
-        <div
-          className="history-scroll"
-          ref={scrollRef}
-          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-          role="listbox"
-          aria-label="提交历史"
-          tabIndex={0}
-        >
-          <div className="history-spacer" style={{ height: total * COMMIT_ROW_H }}>
-            {slice.map((row, i) => {
-              const entry = entries[first + i]!;
-              const isActive = entry.hash === selectedHash;
-              return (
-                <button
-                  key={row.hash}
-                  type="button"
-                  role="option"
-                  aria-selected={isActive}
-                  className={`commit-row ${isActive ? 'commit-row--active' : ''}`}
-                  style={{
-                    top: (first + i) * COMMIT_ROW_H,
-                    paddingLeft: lanes * LANE_W + 4,
-                  }}
-                  disabled={busy}
-                  onClick={() => onSelect(entry)}
-                >
-                  <span className="commit-row__graph" style={{ width: lanes * LANE_W }}>
-                    <CommitGraph row={row} lanes={lanes} rowHeight={COMMIT_ROW_H} active={isActive} />
-                  </span>
-                  <span className="commit-row__refs">
-                    {entry.refs
-                      .filter((ref) => ref.kind !== 'head')
-                      .slice(0, 2)
-                      .map((ref) => (
-                        <span
-                          key={`${ref.kind}:${ref.name}`}
-                          className={`ref-chip ref-chip--${ref.kind}`}
-                          title={ref.name}
-                        >
-                          {ref.name}
-                        </span>
-                      ))}
-                  </span>
+      <div
+        className="history-scroll"
+        ref={scrollRef}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        role="listbox"
+        aria-label="提交历史"
+        tabIndex={0}
+      >
+        {!total && <div className="history-empty">{loadingMore || hasMore ? '正在查找提交…' : emptyHint}</div>}
+        <div className="history-spacer" style={{ height: total * COMMIT_ROW_H }}>
+          {slice.map((row, i) => {
+            const entry = entries[first + i]!;
+            const refs = entry.refs.filter((ref) => ref.kind !== 'head');
+            const isActive = entry.hash === selectedHash;
+            return (
+              <button
+                key={row.hash}
+                type="button"
+                role="option"
+                aria-selected={isActive}
+                className={`commit-row ${isActive ? 'commit-row--active' : ''}`}
+                style={{
+                  top: (first + i) * COMMIT_ROW_H,
+                  paddingLeft: 4,
+                }}
+                disabled={busy}
+                onClick={() => onSelect(entry)}
+              >
+                <span className="commit-row__graph" style={{ width: lanes * LANE_W }}>
+                  <CommitGraph row={row} lanes={lanes} rowHeight={COMMIT_ROW_H} active={isActive} />
+                </span>
+                <span className="commit-row__content">
                   <span className="commit-row__subject" title={entry.subject}>
                     {entry.subject}
                   </span>
-                  <span className="commit-row__hash" title={entry.hash}>
-                    {entry.shortHash}
+                  <span className="commit-row__meta">
+                    {refs.length > 0 && (
+                      <span className="commit-row__refs" title={refs.map((ref) => ref.name).join(', ')}>
+                        <span className={`ref-chip ref-chip--${refs[0]!.kind}`}>{refs[0]!.name}</span>
+                        {refs.length > 1 && <small>+{refs.length - 1}</small>}
+                      </span>
+                    )}
+                    <span className="commit-row__hash" title={entry.hash}>
+                      {entry.shortHash}
+                    </span>
+                    <span className="commit-row__author" title={entry.author}>
+                      {entry.author}
+                    </span>
+                    <span className="commit-row__date" title={formatAbsoluteTime(entry.date)}>
+                      {formatRelativeTime(entry.date)}
+                    </span>
                   </span>
-                  <span className="commit-row__author" title={entry.author}>
-                    {entry.author}
-                  </span>
-                  <span className="commit-row__date" title={formatAbsoluteTime(entry.date)}>
-                    {formatRelativeTime(entry.date)}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          {hasMore && (
-            <div className="history-more">
-              <button
-                type="button"
-                className="btn btn-xs"
-                disabled={busy || loadingMore}
-                onClick={onLoadMore}
-              >
-                {loadingMore ? '加载中…' : '加载更多提交'}
+                </span>
               </button>
-            </div>
-          )}
+            );
+          })}
         </div>
-      )}
+        {active && (
+          <div className="history-more">
+            {total} 条匹配 · 已搜索 {allEntries.length} 条{hasMore ? '' : '（全部）'}
+          </div>
+        )}
+        {hasMore && (
+          <div className="history-more">
+            <button type="button" className="btn btn-xs" disabled={busy || loadingMore} onClick={onLoadMore}>
+              {loadingMore ? '加载中…' : active ? '继续搜索更早提交' : '加载更多提交'}
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

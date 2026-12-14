@@ -37,7 +37,7 @@ describe('history action wiring', () => {
     // "no files will be lost" claim can never be shown before it is known.
     // Unknown is not permission: a failed preview keeps the button disabled.
     expect(ACTIONS).toMatch(
-      /const hardBlocked = mode === 'hard' && \(previewLoading \|\| lostFiles === null\)/,
+      /const hardBlocked = mode === 'hard' && \(previewLoading \|\| lostFiles === null \|\| collisions.length > 0\)/,
     );
     expect(ACTIONS).toMatch(/disabled=\{busy \|\| hardBlocked\}/);
   });
@@ -61,7 +61,8 @@ describe('history action wiring', () => {
     expect(APP).toMatch(/const finishHistoryAction = useCallback/);
     const finish = APP.slice(APP.indexOf('const finishHistoryAction'));
     expect(finish.slice(0, 1200)).toMatch(/refreshState\(\{ silent: true \}\)/);
-    expect(finish.slice(0, 1200)).toMatch(/loadHistory\(/);
+    expect(finish.slice(0, 1200)).toMatch(/applyPanelPayload\(nextPanel\)/);
+    expect(APP).toMatch(/void loadHistory\(followedRef[\s\S]{0,220}repoRevision/);
   });
 
   it('uses a distinct busy flag for the dialogs', () => {

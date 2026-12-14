@@ -614,3 +614,69 @@ describe('conversation pairing survives ordinary hook traffic', () => {
     expect(resolved).toBe(repoB);
   });
 });
+
+describe('panel request boundaries', () => {
+  it('never discards in a fallback repo when an explicit target has disappeared', async () => {
+    const fallback = await createTempRepo('agy-fallback-');
+    const store = new PluginStore(createTempDir('agy-fallback-store-'));
+    const file = path.join(fallback, 'README.md');
+    fs.writeFileSync(file, 'keep this work');
+    const result = await handleToolCall(store, 'app_discard_files', {
+      repoPath: path.join(fallback, 'deleted-repository'), files: ['README.md'],
+    }, { roots: [fallback] });
+    expect(result.isError).toBe(true);
+    expect(fs.readFileSync(file, 'utf8')).toBe('keep this work');
+  });
+
+  it('keeps a late AI response separate from the saved draft and other requests', async () => {
+    const repoPath = await createTempRepo('agy-reply-');
+    const dir = createTempDir('agy-reply-store-');
+    const store = new PluginStore(dir);
+    await handleToolCall(store, 'app_save_draft', { repoPath, message: 'manual' });
+    await handleToolCall(store, 'set_commit_draft', {
+      repoPath, requestId: 'job-a', files: ['a'], stagedOnly: true, message: 'AI',
+    });
+    const reader = new PluginStore(dir);
+    const result = await handleToolCall(reader, 'app_refresh_state', { repoPath, requestId: 'job-a' });
+    expect(result.structuredContent?.draft).toMatchObject({ message: 'AI', files: ['a'], stagedOnly: true });
+    expect(reader.getDraftReply(repoPath, 'job-b')).toBeNull();
+    expect(reader.getDraft(repoPath)?.message).toBe('manual');
+  });
+
+  it('uses the correct side of a partially staged file and rechecks staged paths', async () => {
+    const repoPath = await createTempRepo('agy-scope-');
+    const store = new PluginStore(createTempDir('agy-scope-store-'));
+    const file = path.join(repoPath, 'README.md');
+    fs.writeFileSync(file, 'staged version\n');
+    await runGit(repoPath, ['add', 'README.md']);
+    fs.writeFileSync(file, 'working version\n');
+    for (const stagedOnly of [true, false]) {
+      const result = await handleToolCall(store, 'git_commit_context', {
+        repoPath, files: ['README.md'], stagedOnly,
+      });
+      const diff = String(result.structuredContent?.diff);
+      expect(diff).toContain(stagedOnly ? '+staged version' : '+working version');
+      expect(diff).not.toContain(stagedOnly ? 'working version' : 'staged version');
+    }
+    fs.writeFileSync(path.join(repoPath, 'other'), 'another session');
+    await runGit(repoPath, ['add', 'other']);
+    const result = await handleToolCall(store, 'git_commit', {
+      repoPath, message: 'unsafe', expectedStaged: ['README.md'],
+    });
+    expect(result.isError).toBe(true);
+    expect((await runGit(repoPath, ['log', '-1', '--format=%s'])).stdout.trim()).toBe('chore: init');
+  });
+
+  it('loads older history without repeating the first page and previews project rules without saving', async () => {
+    const repoPath = await createTempRepo('agy-history-page-');
+    const store = new PluginStore(createTempDir('agy-history-store-'));
+    await runGit(repoPath, ['commit', '--allow-empty', '-m', 'newer']);
+    const result = await handleToolCall(store, 'app_commit_log', { repoPath, skip: 1, limit: 1 });
+    expect(result.structuredContent?.logs).toMatchObject([{subject: 'chore: init'}]);
+    fs.writeFileSync(path.join(repoPath,'AGENTS.md'), '## Git Commit\nUse Conventional Commits.\n');
+    store.updatePrefs({commitRuleSource: 'default'});
+    const panel = await handleToolCall(store, 'app_refresh_state', { repoPath });
+    expect(panel.structuredContent?.projectRules).toMatchObject({source: 'project'});
+    expect(store.getPrefs().commitRuleSource).toBe('default');
+  });
+});

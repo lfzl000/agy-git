@@ -10,15 +10,10 @@
  * state and how the three columns fold when the panel is narrow.
  */
 import React, { useMemo, useState } from 'react';
-import type {
-  BranchInfo,
-  CommitLogEntry,
-  CommitSummary,
-  RepoTag,
-  StashEntry,
-} from '../../shared/types';
+import type { BranchInfo, CommitLogEntry, CommitSummary, RepoTag, StashEntry } from '../../shared/types';
 import type { PanelMode } from '../layout';
 import { filterHistory, isHistoryFiltered, type HistoryFilter, type RefRow } from '../history';
+import { ColumnDivider } from './ColumnDivider';
 import { CommitDetail } from './CommitDetail';
 import { HistoryList } from './HistoryList';
 import { RefColumn } from './RefColumn';
@@ -63,25 +58,17 @@ function isMergeCommit(entry: CommitLogEntry | null): boolean {
 type OverviewPane = 'list' | 'detail';
 
 export function OverviewTab(props: OverviewTabProps) {
-  const {
-    mode,
-    entries,
-    filter,
-    selectedHash,
-    summary,
-    selectedRef,
-    busy,
-    hasMore,
-    onLoadMore,
-    loadingMore,
-  } = props;
+  const { mode, entries, filter, selectedHash, summary, selectedRef, busy, hasMore, onLoadMore, loadingMore } =
+    props;
 
+  const [refsWidth, setRefsWidth] = useState(190);
+  const [detailWidth, setDetailWidth] = useState(310);
   const [pane, setPane] = useState<OverviewPane>('list');
 
   const filtered = useMemo(() => filterHistory(entries, filter), [entries, filter]);
   const selected = useMemo(
-    () => entries.find((entry) => entry.hash === selectedHash) ?? null,
-    [entries, selectedHash],
+    () => filtered.find((entry) => entry.hash === selectedHash) ?? null,
+    [filtered, selectedHash],
   );
 
   const emptyHint = useMemo(() => {
@@ -115,6 +102,7 @@ export function OverviewTab(props: OverviewTabProps) {
   const historyColumn = (
     <HistoryList
       entries={filtered}
+      allEntries={entries}
       filter={filter}
       onFilterChange={props.onFilterChange}
       selectedHash={selectedHash}
@@ -133,7 +121,7 @@ export function OverviewTab(props: OverviewTabProps) {
   const detailNode = (
     <CommitDetail
       entry={selected}
-      summary={summary}
+      summary={selected && selected.hash === summary?.hash ? summary : null}
       summaryLoading={props.summaryLoading}
       summaryError={props.summaryError}
       activePath={props.activeFilePath}
@@ -146,11 +134,14 @@ export function OverviewTab(props: OverviewTabProps) {
     />
   );
 
+  const style = { '--refs-width': refsWidth + 'px', '--detail-width': detailWidth + 'px' } as React.CSSProperties;
+  const left = <ColumnDivider side="left" width={refsWidth} setWidth={setRefsWidth} />;
   if (stacked) {
     return (
-      <div className="overview overview--stacked">
+      <div className="overview overview--stacked" style={style}>
         <div className="overview__band">
           {refColumn}
+          {left}
           {historyColumn}
         </div>
         <div className="overview__detail">{detailNode}</div>
@@ -159,9 +150,11 @@ export function OverviewTab(props: OverviewTabProps) {
   }
 
   return (
-    <div className={`overview overview--${mode}`}>
+    <div className={`overview overview--${mode}`} style={style}>
       {showPane('list') && refColumn}
+      {!narrow && left}
       {showPane('list') && historyColumn}
+      {!narrow && <ColumnDivider side="right" width={detailWidth} setWidth={setDetailWidth} />}
       {showPane('detail') && (
         <div className="overview__detail">
           {narrow && (

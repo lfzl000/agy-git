@@ -409,7 +409,7 @@ function buildUntrackedDiff(repoRoot: string, relPath: string, maxBytes: number)
 export async function getFileDiff(
   repoRoot: string,
   filePath: string,
-  opts: { staged?: boolean; maxBytes?: number } = {},
+  opts: { staged?: boolean; maxBytes?: number; wholeFile?: boolean } = {},
 ): Promise<string> {
   const maxBytes = opts.maxBytes ?? DEFAULT_DIFF_MAX_BYTES;
   const { relPath } = assertPathInsideRepo(repoRoot, filePath);
@@ -424,6 +424,12 @@ export async function getFileDiff(
     const { stdout } = await runGit(repoRoot, ['diff', '--cached', '--', relPath]);
     if (stdout.trim()) return truncateDiff(stdout, maxBytes);
     return '(该文件在暂存区无差异)';
+  }
+
+  if (opts.wholeFile && entry?.staged && entry.unstaged && await hasHeadCommit(repoRoot)) {
+    const paths = entry.origPath ? [entry.origPath, relPath] : [relPath];
+    const {stdout} = await runGit(repoRoot, ['diff', 'HEAD', '--', ...paths]);
+    return truncateDiff(stdout, maxBytes);
   }
 
   // Prefer unstaged diff; if none (e.g. only staged), fall back to cached diff.
@@ -448,6 +454,7 @@ export async function getFilesCombinedDiff(
   repoRoot: string,
   files: string[],
   maxBytes = 32 * 1024,
+  staged = false,
 ): Promise<string> {
   const chunks: string[] = [];
   let usedBytes = 0;
@@ -458,7 +465,7 @@ export async function getFilesCombinedDiff(
       break;
     }
     const perFileLimit = Math.max(2048, Math.min(8192, maxBytes - usedBytes));
-    const diff = await getFileDiff(repoRoot, file, { maxBytes: perFileLimit });
+    const diff = await getFileDiff(repoRoot, file, { maxBytes: perFileLimit, staged, wholeFile: !staged });
     chunks.push(diff);
     usedBytes += Buffer.byteLength(diff, 'utf8');
   }
@@ -678,6 +685,7 @@ export async function commitFiles(
     stageAll?: boolean;
     amend?: boolean;
     sessionTrailer?: string;
+    expectedStaged?: string[];
   },
 ): Promise<CommitResult> {
   const rawMessage = opts.message?.trim();
@@ -686,6 +694,9 @@ export async function commitFiles(
   }
   const finalMessage = appendSessionTrailer(rawMessage, opts.sessionTrailer);
 
+  if (opts.expectedStaged && (opts.files?.length || opts.stageAll)) {
+    throw new Error('暂存区提交不能同时指定工作区文件');
+  }
   const requestedFiles = opts.files && opts.files.length > 0 ? validateFileList(repoRoot, opts.files) : [];
 
   if (requestedFiles.length > 0) {
@@ -694,8 +705,8 @@ export async function commitFiles(
     const targetSet = new Set(requestedFiles);
 
     const activeTargets = requestedFiles.filter((f) => entryMap.has(f));
-    if (activeTargets.length === 0) {
-      throw new Error('指定的文件当前没有未提交改动');
+    if (activeTargets.length !== requestedFiles.length) {
+      throw new Error('所选文件范围已变化，请刷新后重新确认');
     }
 
     const untrackedTargets = activeTargets.filter((f) => entryMap.get(f)?.untracked);
@@ -761,6 +772,9 @@ export async function commitFiles(
 
   const statusBefore = await getRepoStatus(repoRoot);
   const stagedFiles = statusBefore.files.filter((f) => f.staged).map((f) => f.path);
+  if (opts.expectedStaged && !samePaths(opts.expectedStaged, stagedFiles)) {
+    throw new Error('暂存范围已变化，请刷新后重新确认提交文件');
+  }
   if (stagedFiles.length === 0 && !opts.amend) {
     throw new Error('暂存区为空，没有可提交的文件（请先暂存文件或勾选 stageAll）');
   }
@@ -927,7 +941,7 @@ function assertSafeRef(ref: string): string {
 export async function getLog(
   repoRoot: string,
   limit = 25,
-  opts: { ref?: string } = {},
+  opts: { ref?: string; skip?: number } = {},
 ): Promise<CommitLogEntry[]> {
   const hasHead = opts.ref ? true : await hasHeadCommit(repoRoot);
   if (!hasHead) return [];
@@ -936,7 +950,8 @@ export async function getLog(
   const { stdout } = await runGit(repoRoot, [
     'log',
     range,
-    `-n`,
+    '--skip=' + Math.max(0, Math.trunc(opts.skip ?? 0)),
+    '-n',
     String(bounded),
     '--format=%H%x1f%h%x1f%an%x1f%cI%x1f%s%x1f%b%x1f%P%x1f%D%x1e',
   ]);
@@ -1629,23 +1644,21 @@ export interface ResetResult {
   shortHash: string;
   /** Files whose uncommitted changes `--hard` discarded (empty for soft/mixed). */
   lostFiles: string[];
-  /** Untracked files are never touched; listed so the message cannot imply they were. */
+  /** Visible untracked files protected by the preflight. */
   keptUntracked: string[];
 }
 
-/**
- * Move the current branch to `hash`.
- *
- * `--hard` throws away uncommitted work, so the caller must pass the file list
- * it is prepared to lose (the panel shows it in the confirmation), and this
- * re-computes the list to report exactly what went away. Untracked files are
- * never removed by any reset mode, which the message states rather than leaving
- * the user to guess.
- */
+function samePaths(expected: string[], actual: string[]) {
+  const set = new Set(expected);
+  return set.size === actual.length && actual.every(file => set.has(file));
+}
+
+/** Recheck the live index and untracked paths immediately before a hard reset. */
 export async function resetToCommit(
   repoRoot: string,
   hash: string,
   mode: ResetMode = 'mixed',
+  expectedLoss?: string[],
 ): Promise<ResetResult> {
   const target = assertCommitHash(hash);
   await assertNoOperationInProgress(repoRoot);
@@ -1655,9 +1668,14 @@ export async function resetToCommit(
   // The target must exist in this repository before we move anything.
   await runGit(repoRoot, ['rev-parse', '--verify', `${target}^{commit}`]);
 
-  const before = await getRepoStatus(repoRoot);
-  const lostFiles = before.files.filter((f) => !f.untracked).map((f) => f.path);
-  const keptUntracked = before.files.filter((f) => f.untracked).map((f) => f.path);
+  const { files: lostFiles, untracked: keptUntracked, collisions } =
+    mode === 'hard' ? await previewResetLoss(repoRoot, target) : { files: [], untracked: [], collisions: [] };
+  if (collisions.length) {
+    throw new Error('硬重置会覆盖未跟踪或被忽略的文件，请先移走或备份：' + collisions.join('、'));
+  }
+  if (mode === 'hard' && expectedLoss && !samePaths(expectedLoss, lostFiles)) {
+    throw new Error('待丢弃文件已变化，请重新打开重置预览');
+  }
 
   await runGit(repoRoot, ['reset', `--${mode}`, target]);
 
@@ -1749,12 +1767,37 @@ async function pathsChangedByCommit(repoRoot: string, hash: string): Promise<str
 export async function previewResetLoss(
   repoRoot: string,
   hash: string,
-): Promise<{ files: string[]; untracked: string[] }> {
+): Promise<{ files: string[]; untracked: string[]; collisions: string[] }> {
   const target = assertCommitHash(hash);
-  await runGit(repoRoot, ['rev-parse', '--verify', `${target}^{commit}`]);
-  const status = await getRepoStatus(repoRoot);
+  // Include ignored paths. Git can replace both a directory with a file and
+  // a file with a directory, so equality alone is insufficient.
+  const [status, tree, others, ignoreCase] = await Promise.all([
+    getRepoStatus(repoRoot),
+    runGit(repoRoot, ['ls-tree', '-rz', '--name-only', target + '^{commit}']),
+    runGit(repoRoot, ['ls-files', '--others', '-z']),
+    runGit(repoRoot, ['config', '--bool', 'core.ignorecase']).then(r => r.stdout.trim() === 'true', () => false),
+  ]);
+  const key = (name: string) => ignoreCase ? name.normalize('NFC').toLowerCase() : name;
+  const targets = new Set<string>();
+  const dirs = new Set<string>();
+  for (const name of tree.stdout.split('\0')) {
+    if (!name) continue;
+    const path = key(name);
+    targets.add(path);
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) dirs.add(path.slice(0, i));
+  }
+  const collisions = others.stdout.split('\0').filter(name => {
+    if (!name) return false;
+    const path = key(name.replace(/\/$/, ''));
+    if (targets.has(path) || dirs.has(path)) return true;
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) {
+      if (targets.has(path.slice(0, i))) return true;
+    }
+    return false;
+  });
   return {
-    files: status.files.filter((f) => !f.untracked).map((f) => f.path),
-    untracked: status.files.filter((f) => f.untracked).map((f) => f.path),
+    files: status.files.filter(f => !f.untracked).map(f => f.path),
+    untracked: status.files.filter(f => f.untracked).map(f => f.path),
+    collisions,
   };
 }

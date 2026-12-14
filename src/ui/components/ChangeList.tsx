@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { MoreActions } from './Controls';
+import React, { useMemo } from 'react';
 import type { GitFileEntry } from '../../shared/types';
 import {
   buildChangeRows,
@@ -12,6 +13,8 @@ import {
 import { Icon } from './Icon';
 
 export interface ChangeListProps {
+  activePath?: string;
+  onStageDirectory: (files: string[]) => void;
   groups: ChangeGroupInput[];
   view: ChangeViewMode;
   selectedFiles: ReadonlySet<string>;
@@ -38,6 +41,8 @@ export interface ChangeListProps {
 }
 
 export function ChangeList({
+  activePath,
+  onStageDirectory,
   groups,
   view,
   selectedFiles,
@@ -59,8 +64,6 @@ export function ChangeList({
   onToggleDirCollapse,
   emptyHint,
 }: ChangeListProps) {
-  const [confirmDiscard, setConfirmDiscard] = useState<string | null>(null);
-
   const rows = useMemo(
     () => buildChangeRows(groups, { collapsedGroups, collapsedDirs, view }),
     [groups, collapsedGroups, collapsedDirs, view],
@@ -81,10 +84,7 @@ export function ChangeList({
         if (row.kind === 'head') {
           const state = groupSelectionState(row.files, selectedFiles);
           return (
-            <div
-              key={`head:${row.group}`}
-              className={`change-head${row.current ? ' change-head--current' : ''}`}
-            >
+            <div key={`head:${row.group}`} className={`change-head${row.current ? ' change-head--current' : ''}`}>
               <button
                 type="button"
                 className="change-head__fold"
@@ -109,7 +109,7 @@ export function ChangeList({
 
               <div className="change-head__actions">
                 {row.actions === 'session' && onSelectOnlySession && onDraftForSession && onStageGroup && (
-                  <>
+                  <MoreActions label={row.title + '的操作'} disabled={busy}>
                     <button
                       type="button"
                       className="btn btn-xs btn-ghost"
@@ -123,10 +123,10 @@ export function ChangeList({
                       type="button"
                       className="btn btn-xs btn-ghost"
                       disabled={busy}
-                      title="勾选并按 AGENTS.md 生成草稿"
+                      title="勾选并按当前规则生成草稿"
                       onClick={() => onDraftForSession(row.group)}
                     >
-                      草稿
+                      生成本组草稿
                     </button>
                     <button
                       type="button"
@@ -135,9 +135,9 @@ export function ChangeList({
                       title="暂存此分组的全部文件"
                       onClick={() => onStageGroup(row.group)}
                     >
-                      +暂存
+                      暂存此组
                     </button>
-                  </>
+                  </MoreActions>
                 )}
               </div>
             </div>
@@ -148,11 +148,7 @@ export function ChangeList({
           const key = dirKey(row.group, row.path);
           const state = groupSelectionState(row.files, selectedFiles);
           return (
-            <div
-              key={`dir:${key}`}
-              className="change-dir"
-              style={{ paddingLeft: 10 + row.depth * 14 }}
-            >
+            <div key={`dir:${key}`} className="change-dir" style={{ paddingLeft: 10 + row.depth * 14 }}>
               <button
                 type="button"
                 className="change-dir__fold"
@@ -178,10 +174,12 @@ export function ChangeList({
                 <button
                   type="button"
                   className="tool-btn tool-btn--sm"
-                  disabled={busy}
+                  disabled={busy || !row.files.some((f) => f.unstaged || f.untracked)}
                   title={`暂存 ${row.path} 下的 ${row.files.length} 个变更文件`}
                   aria-label="暂存此目录的变更"
-                  onClick={() => onToggleDir(row.files, true)}
+                  onClick={() =>
+                    onStageDirectory(row.files.filter((f) => f.unstaged || f.untracked).map((f) => f.path))
+                  }
                 >
                   <Icon name="plus" />
                 </button>
@@ -192,11 +190,15 @@ export function ChangeList({
 
         const file = row.file;
         const isChecked = selectedFiles.has(file.path);
-        const isConfirming = confirmDiscard === file.path;
+
         const canUnstage = file.staged;
 
         return (
-          <div key={`file:${file.path}`} className="change-row">
+          <div
+            key={`${row.group}:file:${file.path}`}
+            className="change-row"
+            data-active={activePath === file.path}
+          >
             <div
               className={`change-row__main${isChecked ? ' change-row__main--selected' : ''}`}
               style={{ paddingLeft: 10 + row.depth * 14 }}
@@ -213,6 +215,7 @@ export function ChangeList({
               <button
                 type="button"
                 className="change-row__path"
+                aria-current={activePath === file.path}
                 onClick={() => onViewDiff(file)}
                 title={`查看差异：${file.path}`}
               >
@@ -224,6 +227,9 @@ export function ChangeList({
                   <span className="change-row__dir">{dirOf(file.path)}</span>
                 )}
               </button>
+              {file.staged && (
+                <span className="stats-chip stats-chip--staged">{file.unstaged ? '部分暂存' : '已暂存'}</span>
+              )}
               {file.origPath && (
                 <span className="change-row__from" title={`原路径：${file.origPath}`}>
                   ← {file.origPath}
@@ -251,40 +257,16 @@ export function ChangeList({
                 >
                   <Icon name={canUnstage ? 'minus' : 'plus'} />
                 </button>
-                {isConfirming ? (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-danger"
-                      disabled={busy}
-                      title="只丢弃工作区这一侧的改动，暂存区的快照保留"
-                      onClick={() => {
-                        setConfirmDiscard(null);
-                        onDiscardFile(file.path);
-                      }}
-                    >
-                      确认放弃
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-ghost"
-                      onClick={() => setConfirmDiscard(null)}
-                    >
-                      取消
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="tool-btn tool-btn--sm tool-btn--danger"
-                    disabled={busy || !file.unstaged}
-                    title="放弃工作区这一侧的改动（暂存区快照保留）"
-                    aria-label="放弃工作区修改"
-                    onClick={() => setConfirmDiscard(file.path)}
-                  >
-                    <Icon name="discard" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="tool-btn tool-btn--sm tool-btn--danger"
+                  disabled={busy || !(file.unstaged || file.untracked)}
+                  title="放弃工作区这一侧的改动（暂存区快照保留）"
+                  aria-label="放弃工作区修改"
+                  onClick={() => onDiscardFile(file.path)}
+                >
+                  <Icon name="discard" />
+                </button>
               </div>
             </div>
           </div>

@@ -23,18 +23,9 @@ function readRuntime(dir: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(path.join(dir, 'runtime.json'), 'utf8'));
 }
 
-/**
- * The plugin is installed as a symlink into the repository it is developed in,
- * so the plugin's own root is itself a Git repository. A hook that reported it
- * as the session's workspace would make the panel follow the plugin's checkout
- * instead of the user's project.
- */
-describe('the hook never adopts the plugin checkout as the workspace', () => {
-  it('ignores a cwd that resolves to the plugin root', async () => {
+describe('hook workspace tracking', () => {
+  it('records a plain folder as an observation without a repository', async () => {
     const dir = dataDir();
-    // In tests `process.argv[1]` is vitest, so the plugin root is unknown and
-    // the guard is inert. Assert the *observable contract* instead: an ordinary
-    // non-repository cwd clears the root rather than keeping an old one.
     await handleHookPayload(
       { hookEventName: 'PreInvocation', conversationId: 'conv-1', cwd: '/tmp' },
       dir,
@@ -61,6 +52,32 @@ describe('the hook never adopts the plugin checkout as the workspace', () => {
     expect(runtime.activeRepoRoot).toBe(repo);
     expect(runtime.activeRepoConvId).toBe('conv-2');
     expect(runtime.activeWorkspacePath).toBe(repo);
+  });
+
+  it('accepts the plugin checkout as a real workspace and respects a different workspace over startup cwd', async () => {
+    const dir = dataDir();
+    const checkout = dataDir();
+    const other = dataDir();
+    const { runGit } = await import('../src/shared/git.js');
+    await runGit(checkout, ['init']);
+    await runGit(other, ['init']);
+    const entry = process.argv[1];
+    const originalProject = process.env.ANTIGRAVITY_PROJECT_ID;
+    try {
+      process.argv[1] = path.join(checkout, 'dist/hook.mjs');
+      process.env.ANTIGRAVITY_PROJECT_ID = 'sidecar';
+      await handleHookPayload({ conversationId: 'dev', cwd: checkout }, dir);
+      expect(readRuntime(dir).activeRepoRoot).toBe(checkout);
+      await handleHookPayload({ conversationId: 'other', cwd: checkout, workspacePaths: [other] }, dir);
+      expect(readRuntime(dir)).toMatchObject({ activeRepoRoot: other, activeWorkspacePath: other });
+      expect(readRuntime(dir).projectRepoMap).toEqual({});
+      await handleHookPayload({ conversationId: 'other', cwd: dataDir() }, dir);
+      expect(readRuntime(dir).conversationRepoMap).toEqual({ dev: checkout });
+    } finally {
+      process.argv[1] = entry;
+      if (originalProject === undefined) delete process.env.ANTIGRAVITY_PROJECT_ID;
+      else process.env.ANTIGRAVITY_PROJECT_ID = originalProject;
+    }
   });
 
   it('pairs the observation with the conversation that carried it', async () => {

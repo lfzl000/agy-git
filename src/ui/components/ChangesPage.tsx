@@ -44,7 +44,13 @@ export interface ChangesPageProps {
   /** Every path a "discard all" would touch. */
   allDiscardTargets: string[];
   hasStaged: boolean;
-  refreshing: boolean;
+  activePath?: string;
+  onStageDirectory: (files: string[]) => void;
+  onUnstagePicked: () => void;
+  stagedOnly: boolean;
+  staleDraft: boolean;
+  onChangeScope: (mode: 'selected' | 'staged') => void;
+  onCancelGeneration: () => void;
   collapsedGroups: ReadonlySet<string>;
   collapsedDirs: ReadonlySet<string>;
   emptyHint?: string;
@@ -75,7 +81,6 @@ export interface ChangesPageProps {
   onDiscardPicked: () => void;
   onDiscardAll: () => void;
   onPickView: (view: ChangeViewMode) => void;
-  onRefresh: () => void;
   onToggleGroupCollapse: (key: string) => void;
   onToggleDirCollapse: (key: string) => void;
   onSelectOnlySession?: (key: string) => void;
@@ -98,16 +103,12 @@ export function ChangesPage(props: ChangesPageProps) {
     <>
       {repo.hasConflicts && (
         <div className="notice notice-warn" role="status">
-          <span>
-            当前仓库处于合并冲突状态。请先在编辑器里解决冲突并暂存，再提交；暂不支持在面板内解决冲突。
-          </span>
+          <span>当前仓库处于合并冲突状态。请先在编辑器里解决冲突并暂存，再提交；暂不支持在面板内解决冲突。</span>
         </div>
       )}
       {repo.isDetached && !repo.hasConflicts && (
         <div className="notice notice-warn" role="status">
-          <span>
-            当前处于游离 HEAD（detached HEAD），提交不会落到任何分支。需要保留改动时请先新建分支。
-          </span>
+          <span>当前处于游离 HEAD（detached HEAD），提交不会落到任何分支。需要保留改动时请先新建分支。</span>
         </div>
       )}
     </>
@@ -132,13 +133,14 @@ export function ChangesPage(props: ChangesPageProps) {
           onDiscardPicked={props.onDiscardPicked}
           onDiscardAll={props.onDiscardAll}
           onPickView={props.onPickView}
-          onRefresh={props.onRefresh}
-          refreshing={props.refreshing}
+          onUnstagePicked={props.onUnstagePicked}
         />
       </ChangeStatsBar>
 
       <div className="changes-page__list">
         <ChangeList
+          activePath={props.activePath}
+          onStageDirectory={props.onStageDirectory}
           groups={props.groups}
           view={props.view}
           selectedFiles={props.selectedFiles}
@@ -163,6 +165,10 @@ export function ChangesPage(props: ChangesPageProps) {
       </div>
 
       <CommitBox
+        stagedOnly={props.stagedOnly}
+        staleDraft={props.staleDraft}
+        onChangeScope={props.onChangeScope}
+        onCancelGeneration={props.onCancelGeneration}
         message={props.commitMessage}
         onChangeMessage={props.onChangeMessage}
         selectedCount={props.selectedCount}

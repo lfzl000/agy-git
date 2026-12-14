@@ -359,3 +359,35 @@ describe('create tag', () => {
     await expect(createTag(repo, 'v1', 'HEAD')).rejects.toThrow(/无效的 commit hash/);
   });
 });
+
+describe('hard reset preflight', () => {
+  it('blocks untracked and ignored path collisions in both directions', async () => {
+    const repo = await createRepo();
+    fs.mkdirSync(path.join(repo, 'tree'));
+    for (const file of ['same', 'ignored', 'tree/child', 'leaf']) {
+      fs.writeFileSync(path.join(repo, file), 'old');
+    }
+    const target = await commitAll(repo, 'target');
+    await runGit(repo, ['rm', '-r', 'tree', 'same', 'ignored', 'leaf']);
+    fs.writeFileSync(path.join(repo, '.gitignore'), 'ignored\n');
+    await commitAll(repo, 'remove');
+    const before = await previewResetLoss(repo, target);
+    expect(before.collisions).toEqual([]);
+    fs.mkdirSync(path.join(repo, 'leaf'));
+    const files = ['same', 'ignored', 'tree', 'leaf/local file'];
+    for (const file of files) fs.writeFileSync(path.join(repo, file), 'local');
+    expect((await previewResetLoss(repo, target)).collisions.sort()).toEqual(files.sort());
+    await expect(resetToCommit(repo, target, 'hard', before.files)).rejects.toThrow('覆盖');
+    expect(await headSubject(repo)).toBe('remove');
+    for (const file of files) expect(fs.readFileSync(path.join(repo, file), 'utf8')).toBe('local');
+  });
+
+  it('refuses a new dirty path that was absent from the preview', async () => {
+    const repo = await createRepo();
+    fs.writeFileSync(path.join(repo, 'a'), 'v1');
+    const target = await commitAll(repo, 'base');
+    fs.writeFileSync(path.join(repo, 'a'), 'v2');
+    await expect(resetToCommit(repo, target, 'hard', [])).rejects.toThrow('待丢弃文件已变化');
+    expect(fs.readFileSync(path.join(repo, 'a'), 'utf8')).toBe('v2');
+  });
+});

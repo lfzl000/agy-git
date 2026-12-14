@@ -1,15 +1,8 @@
 /**
- * Inline line icons.
+ * Inline line icons (16×16 optical grid, 1.45px uniform stroke).
  *
  * The panel ships as one self-contained HTML file with no icon font or sprite,
- * and the host injects no icon set, so icons have to be drawn here. They used to
- * be emoji (🤖 ⚡ 🏷 ↩ …) — which the operating system renders in its own colour,
- * with its own weight, at its own size, and which cannot take `currentColor`.
- * In a dense toolbar that reads as a chat app rather than a Git client.
- *
- * These are 16×16 stroke paths in the same visual family as the host's own
- * chrome: 1.5px strokes, round caps, no fill, `currentColor`. Size and colour
- * come from CSS (`.icon` / `.icon--sm`), so a button restyles them for free.
+ * so icons live here as normalized stroke paths styled via `currentColor`.
  */
 import React from 'react';
 
@@ -27,6 +20,7 @@ export type IconName =
   | 'check'
   | 'document'
   | 'arrow-up'
+  | 'pull'
   | 'arrow-down'
   | 'plus'
   | 'minus'
@@ -37,7 +31,9 @@ export type IconName =
   | 'stage-all'
   | 'trash'
   | 'tree'
-  | 'list';
+  | 'list'
+  | 'more'
+  | 'zap';
 
 export interface IconProps {
   name: IconName;
@@ -48,48 +44,37 @@ export interface IconProps {
 }
 
 /**
- * Path data per icon, drawn on a 16×16 grid.
- *
- * Kept as data rather than many components so the shared `svg` attributes
- * (viewBox, stroke, caps) cannot drift between them.
+ * Clean 16×16 geometric paths aligned to the pixel grid (Lucide / Codicons
+ * proportions). Single path string per icon keeps attributes uniform.
  */
 const PATHS: Record<IconName, string> = {
-  // Circular arrow, opening at the top right.
-  refresh: 'M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3',
-  folder: 'M2 4.5h4l1.5 1.5h6.5v7.5H2z',
-  // Two commits on a vertical line with a third branching right.
-  branch: 'M5 3.5v9M5 6.5c0-1.5 1-2 3-2h3M8 12.5h3',
-  remote: 'M8 2.5a5.5 5.5 0 0 1 5.5 5.5 5.5 5.5 0 0 1-5.5 5.5A5.5 5.5 0 0 1 2.5 8 5.5 5.5 0 0 1 8 2.5zM2.5 8h11M8 2.5c1.6 1.7 2.4 3.6 2.4 5.5S9.6 11.8 8 13.5c-1.6-1.7-2.4-3.6-2.4-5.5S6.4 4.2 8 2.5z',
-  // Price-tag outline with its hole.
-  tag: 'M2.5 2.5h5l6 6-5 5-6-6zM5.5 5.5h.01',
-  // A drawer/tray: stash shelves work aside.
-  stash: 'M2 8.5h3l1 2h4l1-2h3M2 8.5 3.5 3h9L14 8.5v4.5H2z',
-  // Undo arrow: the shape people read as "revert".
-  revert: 'M3 8h7a3.5 3.5 0 0 1 0 7H7M6 4.5 2.5 8 6 11.5',
-  // A commit pointer moving left to an earlier node.
-  reset: 'M2.5 3v10M13.5 8H6M9.5 4.5 6 8l3.5 3.5',
-  // A stroke through the undo arrow's meaning: discard local edits.
-  discard: 'M3 7.5h7a3.5 3.5 0 0 1 0 7H7M6 4 2.5 7.5 6 11M11.5 2.5l3 3M14.5 2.5l-3 3',
-  // Four-point spark: "generate", without the AI emoji's face.
-  sparkle: 'M8 2.5 9.3 6.7 13.5 8l-4.2 1.3L8 13.5 6.7 9.3 2.5 8l4.2-1.3zM13 11.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z',
-  check: 'M3 8.5 6.5 12 13 4.5',
-  document: 'M4 2h5l3.5 3.5V14H4zM9 2v3.5h3.5',
-  'arrow-up': 'M8 13V3M4.5 6.5 8 3l3.5 3.5',
-  'arrow-down': 'M8 3v10M4.5 9.5 8 13l3.5-3.5',
+  refresh: 'M13.5 8a5.5 5.5 0 1 1-1.45-3.75L13.5 5.75M13.5 2.5v3.25h-3.25',
+  folder: 'M2 4.25c0-.69.56-1.25 1.25-1.25h3.1l1.4 1.5h5c.69 0 1.25.56 1.25 1.25v6c0 .69-.56 1.25-1.25 1.25h-9.5C2.56 13 2 12.44 2 11.75z',
+  branch: 'M5 4.75a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5 14.25a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM11.5 6.25a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM5 4.75v6.5M11.5 6.25c0 2.75-2 3.75-6.5 3.75',
+  remote: 'M8 2.25a5.75 5.75 0 1 0 0 11.5 5.75 5.75 0 0 0 0-11.5ZM2.5 8h11M8 2.25c1.55 1.55 2.4 3.6 2.4 5.75s-.85 4.2-2.4 5.75C6.45 12.2 5.6 10.15 5.6 8s.85-4.2 2.4-5.75Z',
+  tag: 'M2.5 3.5a1 1 0 0 1 1-1h3.67a1 1 0 0 1 .71.29l5.33 5.33a1 1 0 0 1 0 1.42l-3.67 3.67a1 1 0 0 1-1.42 0L2.79 7.88a1 1 0 0 1-.29-.71ZM5.5 5.5h.01',
+  stash: 'M2.25 8.5h3.25l1 1.75h3l1-1.75h3.25M2.25 8.5 3.6 3.5h8.8l1.35 5v4a1 1 0 0 1-1 1H3.25a1 1 0 0 1-1-1z',
+  revert: 'M5.5 4.5 2.5 7.5l3 3M2.5 7.5h6.75a3.25 3.25 0 1 1 0 6.5H7',
+  reset: 'M2.75 3.25v9.5M13.25 8H6M9 4.75 5.75 8 9 11.25',
+  discard: 'M2.75 6.5h6.5a3.5 3.5 0 1 1 0 7H6.5M5.25 4 2.75 6.5 5.25 9',
+  sparkle: 'M8 2.5 9.15 6.85 13.5 8 9.15 9.15 8 13.5 6.85 9.15 2.5 8 6.85 6.85z',
+  check: 'M3.25 8.5 6.5 11.75 12.75 4.75',
+  document: 'M4 2.25h5.25L12.5 5.5v8.25H4zM9.25 2.25V5.5h3.25',
+  'arrow-up': 'M8 12.75V3.25M4.5 6.75 8 3.25l3.5 3.5',
+  pull: 'M8 2.5v7.75M4.75 7 8 10.25 11.25 7M3 12.75h10',
+  'arrow-down': 'M8 3.25v9.5M4.5 9.25 8 12.75l3.5-3.5',
   plus: 'M8 3.5v9M3.5 8h9',
   minus: 'M3.5 8h9',
-  close: 'M4 4l8 8M12 4l-8 8',
-  'chevron-right': 'M6 3.5 10.5 8 6 12.5',
-  'chevron-down': 'M3.5 6 8 10.5 12.5 6',
-  'chevron-left': 'M10 3.5 5.5 8l4.5 4.5',
-  // Two plus signs: stage the picked rows, then the rest of the work tree.
+  close: 'M4.25 4.25l7.5 7.5M11.75 4.25l-7.5 7.5',
+  'chevron-right': 'M6 3.75 10.25 8 6 12.25',
+  'chevron-down': 'M3.75 6 8 10.25 12.25 6',
+  'chevron-left': 'M10 3.75 5.75 8 10 12.25',
   'stage-all': 'M3.5 4.5h4M5.5 2.5v4M2.5 10.5h9M2.5 13h6',
-  // A bin with its lid: "discard everything", not the single-row undo arrow.
-  trash: 'M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5 5 13h6l.5-8.5M7 7v3.5M9 7v3.5',
-  // Indented lines: a nested tree.
-  tree: 'M2.5 3.5h6M2.5 7.5h4M2.5 11.5h6M12.5 3.5v8M11 7.5h3',
-  // Three flush lines: a flat list.
-  list: 'M2.5 4h11M2.5 8h11M2.5 12h11',
+  trash: 'M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.25a.75.75 0 0 0 .75.75h4.3a.75.75 0 0 0 .75-.75l.6-8.25M6.75 7.25v3.5M9.25 7.25v3.5',
+  tree: 'M3 3.5h5M3 8h3.5M6.5 8v4.5h4M6.5 8h4M3 3.5v4.5',
+  list: 'M3 4.25h10M3 8h10M3 11.75h10',
+  more: 'M3.75 8a.75.75 0 1 1 0-.01M8 8a.75.75 0 1 1 0-.01M12.25 8a.75.75 0 1 1 0-.01',
+  zap: 'M9 2 3.75 8.75H8L7 14l5.25-6.75H8z',
 };
 
 export function Icon({ name, className, title }: IconProps) {
@@ -104,7 +89,7 @@ export function Icon({ name, className, title }: IconProps) {
       height="16"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.5"
+      strokeWidth="1.45"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden={title ? undefined : true}
@@ -120,9 +105,8 @@ export function Icon({ name, className, title }: IconProps) {
 /**
  * A button's icon + label pair.
  *
- * `aria-hidden` on the icon and the label as the accessible name is the whole
- * point: the emoji used to be part of the visible string AND of the name read
- * out by a screen reader ("robot face AI generate").
+ * `aria-hidden` on the icon and the label as the accessible name keeps screen
+ * readers clean.
  */
 export function IconLabel({ name, children }: { name: IconName; children: React.ReactNode }) {
   return (

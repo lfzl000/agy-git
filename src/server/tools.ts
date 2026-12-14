@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {
   checkoutBranch,
@@ -37,7 +36,8 @@ import type { PluginStore } from '../shared/store.js';
 import { COMMIT_RULE_SOURCES, getCommitRuleSource } from '../shared/types.js';
 import type { CommitRuleInfo, PanelData, PanelTab, SessionChangeGroup, UserPrefs } from '../shared/types.js';
 import { generateAiCommitDraft } from './ai-draft.js';
-import { fetchConversationTitle, fetchLatestConversationMeta } from './conversation.js';
+import { conversationWorkspace, lastViewedConversationId, projectFolders } from './workspace.js';
+import { fetchConversationTitle, fetchConversationInfo } from './conversation.js';
 
 export const APP_URI = 'ui://agy-git/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -47,7 +47,6 @@ export interface ToolRequestContext {
   metaWorkspacePaths?: string[];
   conversationId?: string;
   projectId?: string;
-  pluginRootReal?: string;
   skipRemoteLookup?: boolean;
   skipDiscovery?: boolean;
 }
@@ -120,6 +119,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string', description: '可选：仓库路径' },
         sessionId: { type: 'string', description: '可选：目标会话 ID（如当前会话或 unassigned）' },
         files: {
@@ -139,6 +139,8 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        requestId: { type: 'string', description: '面板提供的草稿请求编号，原样传入' },
+        stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string', description: '可选：仓库路径' },
         message: { type: 'string', description: '生成的 commit message 内容' },
         sessionId: { type: 'string', description: '可选：关联的会话 ID' },
@@ -164,6 +166,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        expectedStaged: { type: 'array', items: { type: 'string' }, description: '提交暂存区前核对文件列表' },
         repoPath: { type: 'string', description: '可选：仓库路径' },
         message: { type: 'string', description: '提交说明（commit message）' },
         sessionId: { type: 'string', description: '可选：仅提交该会话追踪到的未提交文件' },
@@ -282,7 +285,9 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
       type: 'object',
       properties: {
         repoPath: { type: 'string' },
+        requestId: { type: 'string' },
         persistRepo: { type: 'boolean' },
+        contextOnly: { type: 'boolean' },
       },
     },
     _meta: { ui: { visibility: ['app'] } },
@@ -294,6 +299,8 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        requestId: { type: 'string', description: '面板提供的草稿请求编号，原样传入' },
+        stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string' },
         sessionId: { type: 'string' },
         files: { type: 'array', items: { type: 'string' } },
@@ -368,10 +375,11 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     name: 'app_reset_commit',
     title: '重置到此提交',
     description:
-      '供 MCP App UI 在用户确认后把当前分支移到指定提交。mode=soft 保留改动在暂存区，mixed 保留在工作区，hard 丢弃已跟踪文件的未提交改动（未跟踪文件永不删除；mode=hard 时会把将要丢弃的文件列在错误信息里）。',
+      '供 MCP App UI 在用户确认后把当前分支移到指定提交。mode=soft 保留改动在暂存区，mixed 保留在工作区，hard 丢弃已跟踪文件的未提交改动，遇到未跟踪路径冲突会拒绝执行。',
     inputSchema: {
       type: 'object',
       properties: {
+        expectedLoss: { type: 'array', items: { type: 'string' } },
         repoPath: { type: 'string' },
         hash: { type: 'string' },
         mode: { type: 'string', enum: ['soft', 'mixed', 'hard'], description: '默认 mixed' },
@@ -391,7 +399,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'app_preview_reset',
     title: '预览重置将丢弃的改动',
-    description: '供 MCP App UI 在重置确认框里列出 hard 重置会丢弃的已跟踪文件，以及不会被删除的未跟踪文件。',
+    description: '供 MCP App UI 在重置确认框里列出 hard 重置会丢弃的已跟踪文件，及未跟踪路径冲突。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -430,6 +438,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        skip: { type: 'integer', minimum: 0 },
         repoPath: { type: 'string' },
         ref: { type: 'string', description: '分支、标签或 HEAD；省略时为 HEAD' },
         limit: { type: 'number', description: '返回条数（1-400，默认 60）' },
@@ -460,6 +469,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string' },
         sessionId: { type: 'string' },
         files: { type: 'array', items: { type: 'string' } },
@@ -474,6 +484,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string' },
         message: { type: 'string' },
         sessionId: { type: 'string' },
@@ -535,63 +546,6 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   },
 ];
 
-let cachedDiscoveredRepos: { repos: string[]; expiresAt: number } | null = null;
-
-function discoverLocalWorkspaceRepos(): string[] {
-  const now = Date.now();
-  if (cachedDiscoveredRepos && cachedDiscoveredRepos.expiresAt > now) {
-    return cachedDiscoveredRepos.repos;
-  }
-
-  const home = os.homedir();
-  const baseDirs = [path.join(home, 'Project'), path.join(home, 'Projects')];
-  const found: Array<{ path: string; mtimeMs: number }> = [];
-  const seen = new Set<string>();
-
-  for (const base of baseDirs) {
-    if (!fs.existsSync(base)) continue;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(base, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      const full = path.join(base, entry.name);
-      try {
-        if (!fs.existsSync(path.join(full, '.git'))) continue;
-        const real = fs.realpathSync(full);
-        if (seen.has(real)) continue;
-        seen.add(real);
-        const st = fs.statSync(real);
-        found.push({ path: real, mtimeMs: st.mtimeMs });
-      } catch {
-        // Ignore unreadable directories.
-      }
-    }
-  }
-
-  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const repos = found.slice(0, 20).map((r) => r.path);
-  cachedDiscoveredRepos = { repos, expiresAt: now + 30_000 };
-  return repos;
-}
-
-function getSafeProcessCwd(pluginRootReal?: string): string | undefined {
-  try {
-    const cwd = process.cwd();
-    if (!cwd || cwd === '/') return undefined;
-    const realCwd = fs.realpathSync(cwd);
-    const realHome = fs.realpathSync(os.homedir());
-    if (realCwd === '/' || realCwd === realHome) return undefined;
-    if (pluginRootReal && realCwd === pluginRootReal) return undefined;
-    return cwd;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * How long a hook observation counts as "the workspace right now".
  *
@@ -629,153 +583,60 @@ export function isWorkspaceObservationFresh(
   return isObservationFresh(runtime.activeRepoSeenAt, now);
 }
 
-/**
- * Decide which repository the panel is about.
- *
- * The order below is the whole point of this function, and it took real
- * failures to get right:
- *
- *   1. An explicit `repoPath` tool argument.
- *   2. Live roots / workspace metadata the host attached to *this* call.
- *   3. The repository the hook recorded for this conversation.
- *   4. The repository the hook last observed.
- *   5. The newest conversation's mapping, when the host did not say which
- *      conversation this is.
- *   6. Project mappings.
- *   7. Last-resort fallbacks: the last manual selection, cwd, recently used
- *      repos, filesystem discovery.
- *
- * Steps 3–4 outrank step 6 deliberately, and not because they are newer — an
- * old runtime file has no timestamps at all. They outrank it because the two
- * signals are not equally trustworthy: the hook is a fresh process per
- * invocation that reads the live environment, whereas this server's
- * `ANTIGRAVITY_PROJECT_ID` was frozen when the long-lived process spawned and
- * never follows the user into another project. Ranking that map above the hook
- * pinned the panel to whichever repository the editor was in when the server
- * started — the "it opened someone else's repository" report.
- */
+async function firstRepo(paths: Array<string | undefined>): Promise<string | null> {
+  for (const candidate of paths) {
+    if (!candidate || !fs.existsSync(candidate)) continue;
+    const root = await findRepoRoot(candidate);
+    if (root) return root;
+  }
+  return null;
+}
+
+// A live identity bounds the search. Falling through to another conversation,
+// an environment project, or a recently opened repo can target the wrong tree.
 export async function resolveTargetRepo(
   store: PluginStore,
   requestedRepoPath?: string,
   ctx: ToolRequestContext = {},
 ): Promise<string | null> {
+  if (requestedRepoPath !== undefined) return firstRepo([requestedRepoPath]);
+  const paths = [...(ctx.metaWorkspacePaths ?? []), ...(ctx.roots ?? [])];
+  if (paths.length) return firstRepo(paths);
+
   const runtime = store.getRuntime();
-  const prefs = store.getPrefs();
+  const observedId = runtime.activeRepoConvId ||
+    (!runtime.activeRepoSeenAt ? runtime.activeConversationId : undefined);
+  const liveId = ctx.conversationId?.trim();
+  const projectId = ctx.projectId?.trim();
+  const conversationId = liveId || (!projectId ? getActiveConversationId(store) : null);
+  const sameObservation = conversationId && conversationId === observedId;
 
-  // Two kinds of identity, and the difference matters:
-  //
-  //   - per-call `_meta` is live: the host attached it to *this* request, so it
-  //     names the conversation/project the user is in right now;
-  //   - the environment variables were captured when this long-lived server
-  //     process spawned and never change, so after the user switches projects
-  //     they name the project they *used to* be in.
-  //
-  // Ranking the frozen kind above the hook is what pinned the panel to the wrong
-  // repository; ranking the live kind above it is correct.
-  const liveConvId = ctx.conversationId?.trim();
-  const liveProjId = ctx.projectId?.trim();
-  const envConvId = process.env.ANTIGRAVITY_CONVERSATION_ID?.trim();
-  const envProjId =
-    process.env.ANTIGRAVITY_PROJECT_ID && process.env.ANTIGRAVITY_PROJECT_ID !== 'outside-of-project'
-      ? process.env.ANTIGRAVITY_PROJECT_ID.trim()
-      : undefined;
-
-  // The conversation the hook recorded *together with* the repository. Pairing
-  // is what makes it trustworthy: `activeConversationId` alone is also written
-  // by hook events that carry no workspace, and `activeRepoRoot` alone was also
-  // written by the (now removed) repository picker. Only the pair means "this
-  // conversation was in this repository".
-  //
-  // Records written before the pairing existed have no `activeRepoConvId`. They
-  // are recognised by the missing timestamp — every observation written by this
-  // build is stamped — and fall back to the conversation map, which the hook has
-  // always written per conversation.
-  const observedConvId =
-    runtime.activeRepoConvId?.trim() ||
-    (runtime.activeRepoSeenAt ? undefined : runtime.activeConversationId?.trim());
-
-  const liveConvMapped = liveConvId ? runtime.conversationRepoMap?.[liveConvId] : undefined;
-  const liveProjMapped = liveProjId ? runtime.projectRepoMap?.[liveProjId] : undefined;
-  const envConvMapped = envConvId ? runtime.conversationRepoMap?.[envConvId] : undefined;
-  const envProjMapped = envProjId ? runtime.projectRepoMap?.[envProjId] : undefined;
-  const observedConvMapped = observedConvId
-    ? runtime.conversationRepoMap?.[observedConvId]
-    : undefined;
-
-  let latestMapped: string | undefined;
-  const hasExplicitOrLiveRoot = Boolean(
-    requestedRepoPath ||
-      (ctx.roots && ctx.roots.length > 0) ||
-      (ctx.metaWorkspacePaths && ctx.metaWorkspacePaths.length > 0),
-  );
-  if (!hasExplicitOrLiveRoot && !ctx.skipRemoteLookup) {
-    const latest = await fetchLatestConversationMeta();
-    if (latest) {
-      latestMapped =
-        runtime.conversationRepoMap?.[latest.id] ||
-        (latest.projectId ? runtime.projectRepoMap?.[latest.projectId] : undefined);
-    }
+  if (sameObservation && runtime.activeWorkspacePath && !runtime.activeRepoRoot) {
+    return firstRepo([runtime.activeWorkspacePath]);
   }
-
-  const observedRoot = runtime.activeRepoRoot;
-  // An observation written by this build always carries a stamp or a paired
-  // conversation. A root with neither is a leftover from the removed repository
-  // picker (or an older build): it records a *selection*, not where the session
-  // is, so it is only a last resort.
-  const observedRootIsCurrent = Boolean(runtime.activeRepoSeenAt || runtime.activeRepoConvId);
-  const workspaceIsFresh = isWorkspaceObservationFresh(runtime);
-  // The hook looked at the session's cwd, recently, and found no repository
-  // there. That is an answer, not a miss — but only for the *inferred* signals:
-  // an explicit `repoPath` and the host's live roots for this call still
-  // describe something real.
-  const observedNoRepo = workspaceIsFresh && !observedRoot && Boolean(runtime.activeWorkspacePath);
-
-  const liveCandidates: Array<string | undefined> = [
-    requestedRepoPath,
-    ...(ctx.roots ?? []),
-    ...(ctx.metaWorkspacePaths ?? []),
-  ];
-
-  // Everything from here down is inference from history. When the session is
-  // known to be outside any repository, using it would show a project the user
-  // has already left — the bug this function exists to prevent.
-  const inferredCandidates: Array<string | undefined> = observedNoRepo
-    ? []
-    : [
-        // Live identity from this call's `_meta`: the host is telling us which
-        // conversation and project the user is in right now.
-        liveConvMapped,
-        liveProjMapped,
-        // The pair the hook wrote for the conversation it last saw. It is
-        // consistent by construction (the hook only ever records a repository
-        // together with its conversation), whereas `activeRepoRoot` on its own
-        // was also written by the removed repository picker — so when the two
-        // disagree, the conversation pair is the one to believe.
-        observedConvMapped,
-        observedRootIsCurrent ? observedRoot : undefined,
-        latestMapped,
-        // Frozen-at-spawn identity: the weakest mapping, because it cannot have
-        // followed the user into another project.
-        envConvMapped,
-        envProjMapped,
-        getSafeProcessCwd(ctx.pluginRootReal),
-        ...runtime.recentRepos,
-        // Last resorts. A legacy root and the old picker's preference are the
-        // two values most likely to name a repository the user has left, so
-        // they come only after everything that follows the session. `prefs` is
-        // read here for one release so an upgrade does not lose an existing
-        // installation's only hint.
-        ...(observedRootIsCurrent ? [] : [observedRoot]),
-        prefs.lastSelectedRepo || undefined,
-        ...(ctx.skipDiscovery ? [] : discoverLocalWorkspaceRepos()),
-      ];
-
-  for (const candidate of [...liveCandidates, ...inferredCandidates]) {
-    if (!candidate) continue;
-    const root = await findRepoRoot(candidate);
-    if (root) return root;
+  const mapped = conversationId ? runtime.conversationRepoMap?.[conversationId] : undefined;
+  const workspace = conversationId ? await conversationWorkspace(conversationId) : undefined;
+  if (workspace?.folders.length) {
+    // Prefer a hook match within this conversation's multi-repository workspace.
+    const folders = workspace.folders;
+    if (mapped && folders.includes(mapped)) return firstRepo([mapped, ...folders]);
+    return firstRepo(folders);
   }
-  return null;
+  if (workspace && !workspace.projectId && !projectId) return null;
+  const root = await firstRepo([mapped, sameObservation ? runtime.activeRepoRoot : undefined]);
+  if (root) return root;
+
+  const project = projectId || workspace?.projectId || (conversationId && !ctx.skipRemoteLookup
+    ? (await fetchConversationInfo(conversationId)).projectId
+    : undefined);
+  if (project) {
+    const folders = projectFolders(project);
+    if (folders) return firstRepo(folders);
+    if (!liveId && !runtime.activeRepoRoot && runtime.activeWorkspacePath) return null;
+    return firstRepo([runtime.projectRepoMap?.[project]]);
+  }
+  if (liveId) return null;
+  return firstRepo([runtime.activeRepoRoot]);
 }
 
 function getActiveConversationId(
@@ -783,13 +644,11 @@ function getActiveConversationId(
   explicitConvId?: string,
   ctx?: ToolRequestContext,
 ): string | null {
-  return (
-    explicitConvId?.trim() ||
-    ctx?.conversationId?.trim() ||
-    process.env.ANTIGRAVITY_CONVERSATION_ID?.trim() ||
-    store.getRuntime().activeConversationId ||
-    null
-  );
+  if (explicitConvId?.trim()) return explicitConvId.trim();
+  if (ctx?.conversationId?.trim()) return ctx.conversationId.trim();
+  if (ctx?.projectId) return null;
+  const runtime = store.getRuntime();
+  return runtime.activeRepoConvId || runtime.activeConversationId || null;
 }
 
 async function resolveFilesForSession(
@@ -825,12 +684,14 @@ export async function buildPanelData(
   const runtime = store.getRuntime();
   const prefs = store.getPrefs();
   const activeConversationId = getActiveConversationId(store, opts.conversationId, opts.ctx);
-  const repoRoot = await resolveTargetRepo(store, opts.repoPath, opts.ctx);
-  const discoveredRepos = discoverLocalWorkspaceRepos();
+  const ctx = opts.conversationId?.trim()
+    ? { ...opts.ctx, conversationId: opts.conversationId.trim() }
+    : opts.ctx;
+  const repoRoot = await resolveTargetRepo(store, opts.repoPath, ctx);
 
   if (!repoRoot) {
     const mergedRepos = Array.from(
-      new Set([...runtime.recentRepos, ...discoveredRepos].filter((p) => fs.existsSync(p))),
+      new Set(runtime.recentRepos.filter((p) => fs.existsSync(p))),
     );
     return {
       repo: null,
@@ -889,7 +750,7 @@ export async function buildPanelData(
   const draft = store.getDraft(repoRoot);
   const updatedRuntime = store.getRuntime();
   const recentRepos = Array.from(
-    new Set([repoRoot, ...updatedRuntime.recentRepos, ...discoveredRepos].filter((p) => fs.existsSync(p))),
+    new Set([repoRoot, ...updatedRuntime.recentRepos].filter((p) => fs.existsSync(p))),
   );
 
   return {
@@ -898,6 +759,8 @@ export async function buildPanelData(
     recentRepos,
     sessions,
     commitRules,
+    projectRules: commitRules.source === 'project' ? commitRules :
+      resolveCommitRules(repoRoot, repo.files.map(f => f.path), { ...currentPrefs, commitRuleSource: 'project' }),
     draft,
     branches,
     stashes,
@@ -940,6 +803,13 @@ export async function handleToolCall(
   ctx: ToolRequestContext = {},
 ): Promise<McpToolCallResponse> {
   try {
+    // The desktop caches its global view. Initial loads and lightweight
+    // context checks must both use the same identity when the view reappears.
+    const panelRead = name === 'open_git_panel' || name === 'app_refresh_state';
+    if (panelRead && !rawArgs.repoPath && !ctx.conversationId && !ctx.projectId &&
+        !ctx.roots?.length && !ctx.metaWorkspacePaths?.length) {
+      ctx = { ...ctx, conversationId: lastViewedConversationId() };
+    }
     if (name === 'open_git_panel') {
       const repoPath = typeof rawArgs.repoPath === 'string' ? rawArgs.repoPath : undefined;
       const tab = typeof rawArgs.tab === 'string' ? (rawArgs.tab as PanelTab) : undefined;
@@ -956,9 +826,18 @@ export async function handleToolCall(
     }
 
     if (name === 'app_refresh_state') {
+      if (rawArgs.contextOnly === true) {
+        return {
+          content: [],
+          structuredContent: { activeConversationId: getActiveConversationId(store, undefined, ctx) },
+        };
+      }
       const repoPath = typeof rawArgs.repoPath === 'string' ? rawArgs.repoPath : undefined;
       const persistSelection = rawArgs.persistRepo === true && Boolean(repoPath);
       const data = await buildPanelData(store, { repoPath, persistSelection, ctx });
+      if (data.repo && typeof rawArgs.requestId === 'string') {
+        data.draft = store.getDraftReply(data.repo.repoRoot, rawArgs.requestId);
+      }
       return {
         content: [{ type: 'text', text: summarizePanelText(data) }],
         structuredContent: data as unknown as Record<string, unknown>,
@@ -1020,7 +899,11 @@ export async function handleToolCall(
 
     // All remaining tools require a valid Git repository.
     const repoPathArg = typeof rawArgs.repoPath === 'string' ? rawArgs.repoPath : undefined;
-    const repoRoot = await resolveTargetRepo(store, repoPathArg, ctx);
+    // An explicit target cannot fall back to another live/recent repository.
+    // findRepoRoot walks up missing paths, so check existence before calling.
+    const repoRoot = repoPathArg === undefined
+      ? await resolveTargetRepo(store, undefined, ctx)
+      : fs.existsSync(repoPathArg) ? await findRepoRoot(repoPathArg) : null;
     if (!repoRoot) {
       return {
         isError: true,
@@ -1035,7 +918,7 @@ export async function handleToolCall(
         : [];
 
       const status = await getRepoStatus(repoRoot);
-      const activeConvId = getActiveConversationId(store);
+      const activeConvId = getActiveConversationId(store, undefined, ctx);
       const groups = await store.buildSessionGroups(repoRoot, status.files, activeConvId, (id) =>
         fetchConversationTitle(id),
       );
@@ -1065,7 +948,7 @@ export async function handleToolCall(
       const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
       const diff =
         targetFiles.length > 0
-          ? await getFilesCombinedDiff(repoRoot, targetFiles, 28 * 1024)
+          ? await getFilesCombinedDiff(repoRoot, targetFiles, 28 * 1024, rawArgs.stagedOnly === true)
           : '(没有检测到待提交改动)';
 
       const sharedWarnings: string[] = [];
@@ -1119,13 +1002,20 @@ export async function handleToolCall(
         ? rawArgs.files.filter((x): x is string => typeof x === 'string')
         : undefined;
 
-      store.saveDraft(repoRoot, {
+      const reply = {
         message,
+        requestId: typeof rawArgs.requestId === 'string' ? rawArgs.requestId : undefined,
+        stagedOnly: rawArgs.stagedOnly === true,
         targetSessionId: sessionId,
         files,
         updatedAt: new Date().toISOString(),
-        source: 'ai',
-      });
+        source: 'ai' as const,
+      };
+      if (reply.requestId) {
+        store.saveDraftReply(repoRoot, reply);
+        return { content: [{ type: 'text', text: '草稿已返回请求面板' }], structuredContent: { draft: reply } };
+      }
+      store.saveDraft(repoRoot, reply);
 
       const panelData = await buildPanelData(store, {
         repoPath: repoRoot,
@@ -1185,7 +1075,7 @@ export async function handleToolCall(
       }
 
       const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
-      const diff = await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024);
+      const diff = await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024, rawArgs.stagedOnly === true);
       const aiRes = await generateAiCommitDraft({
         repoRoot,
         branch: status.branch,
@@ -1198,12 +1088,14 @@ export async function handleToolCall(
       if (aiRes.ok) {
         const draft = {
           message: aiRes.message,
+          requestId: typeof rawArgs.requestId === 'string' ? rawArgs.requestId : undefined,
+          stagedOnly: rawArgs.stagedOnly === true,
           targetSessionId: sessionId,
           files: targetFiles,
           updatedAt: new Date().toISOString(),
           source: 'ai' as const,
         };
-        store.saveDraft(repoRoot, draft);
+        if (!draft.requestId) store.saveDraft(repoRoot, draft);
         return {
           content: [{ type: 'text', text: aiRes.message }],
           structuredContent: {
@@ -1241,6 +1133,7 @@ export async function handleToolCall(
         updatedAt = new Date().toISOString();
         store.saveDraft(repoRoot, {
           message,
+          stagedOnly: rawArgs.stagedOnly === true,
           targetSessionId: sessionId,
           files,
           updatedAt,
@@ -1291,7 +1184,11 @@ export async function handleToolCall(
       const fileSet = new Set(
         explicitFiles.length > 0 ? explicitFiles : group ? group.files.map((f) => f.path) : status.files.map((f) => f.path),
       );
-      const selectedEntries = status.files.filter((f) => fileSet.has(f.path));
+      const selectedEntries = status.files.filter((f) => fileSet.has(f.path)).map(file =>
+        rawArgs.stagedOnly === true
+          ? { ...file, unstaged: false, workTreeStatus: ' ', statusCode: file.indexStatus }
+          : file,
+      );
       const rules = resolveCommitRules(repoRoot, Array.from(fileSet), store.getPrefs());
       const draftMessage = generateRuleBasedDraft(selectedEntries, rules, {
         title: group && !group.isUnassigned ? group.title : undefined,
@@ -1301,6 +1198,7 @@ export async function handleToolCall(
 
       const draft = {
         message: draftMessage,
+        stagedOnly: rawArgs.stagedOnly === true,
         targetSessionId: sessionId ?? (group && !group.isUnassigned ? group.conversationId : undefined),
         files: Array.from(fileSet),
         updatedAt: new Date().toISOString(),
@@ -1325,7 +1223,7 @@ export async function handleToolCall(
 
       let filesToCommit = explicitFiles;
       if (filesToCommit.length === 0 && sessionId) {
-        const resolved = await resolveFilesForSession(store, repoRoot, sessionId);
+        const resolved = await resolveFilesForSession(store, repoRoot, sessionId, ctx);
         filesToCommit = resolved.files;
         if (filesToCommit.length === 0) {
           return {
@@ -1336,7 +1234,8 @@ export async function handleToolCall(
       }
 
       const prefs = store.getPrefs();
-      const rules = resolveCommitRules(repoRoot, filesToCommit, prefs);
+      const expectedStaged = Array.isArray(rawArgs.expectedStaged) ? rawArgs.expectedStaged.map(String) : undefined;
+      const rules = resolveCommitRules(repoRoot, expectedStaged ?? filesToCommit, prefs);
       const requestedTrailer =
         typeof rawArgs.includeSessionTrailer === 'boolean'
           ? rawArgs.includeSessionTrailer
@@ -1347,19 +1246,20 @@ export async function handleToolCall(
         wantTrailer && sessionId && sessionId !== 'unassigned'
           ? sessionId
           : wantTrailer && !sessionId
-            ? getActiveConversationId(store) ?? undefined
+            ? getActiveConversationId(store, undefined, ctx) ?? undefined
             : undefined;
 
       const result = await commitFiles(repoRoot, {
         message,
         files: filesToCommit.length > 0 ? filesToCommit : undefined,
         stageAll: stageAllFlag,
+        expectedStaged,
         amend,
         sessionTrailer: trailerId,
       });
 
       store.saveDraft(repoRoot, null);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
 
       return {
         content: [
@@ -1385,12 +1285,12 @@ export async function handleToolCall(
       } else if (files.length > 0) {
         await stageFiles(repoRoot, files);
       } else if (sessionId) {
-        const resolved = await resolveFilesForSession(store, repoRoot, sessionId);
+        const resolved = await resolveFilesForSession(store, repoRoot, sessionId, ctx);
         await stageFiles(repoRoot, resolved.files);
       } else {
         return { isError: true, content: [{ type: 'text', text: '请提供 files、sessionId 或 all: true。' }] };
       }
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [{ type: 'text', text: '暂存完成。' }],
         structuredContent: { panelData },
@@ -1407,12 +1307,12 @@ export async function handleToolCall(
       } else if (files.length > 0) {
         await unstageFiles(repoRoot, files);
       } else if (sessionId) {
-        const resolved = await resolveFilesForSession(store, repoRoot, sessionId);
+        const resolved = await resolveFilesForSession(store, repoRoot, sessionId, ctx);
         await unstageFiles(repoRoot, resolved.files);
       } else {
         return { isError: true, content: [{ type: 'text', text: '请提供 files、sessionId 或 all: true。' }] };
       }
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [{ type: 'text', text: '已取消暂存。' }],
         structuredContent: { panelData },
@@ -1428,7 +1328,7 @@ export async function handleToolCall(
         await checkoutBranch(repoRoot, branchName, true);
       }
       const branches = await listBranches(repoRoot);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       const text =
         action === 'list'
           ? branches.map((b) => `${b.current ? '* ' : '  '}${b.name}`).join('\n')
@@ -1447,7 +1347,7 @@ export async function handleToolCall(
       else if (action === 'push') output = await pushRemote(repoRoot, rawArgs.setUpstream === true);
       else return { isError: true, content: [{ type: 'text', text: `不支持的同步动作：${action}` }] };
 
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [{ type: 'text', text: output }],
         structuredContent: { message: output, panelData },
@@ -1469,7 +1369,7 @@ export async function handleToolCall(
         output = await dropStash(repoRoot, String(rawArgs.ref ?? ''));
       }
       const stashes = await listStashes(repoRoot);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [
           {
@@ -1536,7 +1436,7 @@ export async function handleToolCall(
       }
       const hash = String(rawArgs.hash ?? '');
       const result = await revertCommit(repoRoot, hash);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [
           {
@@ -1568,8 +1468,8 @@ export async function handleToolCall(
         };
       }
       const hash = String(rawArgs.hash ?? '');
-      const result = await resetToCommit(repoRoot, hash, mode);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const result = await resetToCommit(repoRoot, hash, mode, Array.isArray(rawArgs.expectedLoss) ? rawArgs.expectedLoss.map(String) : undefined);
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       const lost =
         result.lostFiles.length > 0 ? `，丢弃了 ${result.lostFiles.length} 个文件的未提交改动` : '';
       return {
@@ -1588,7 +1488,9 @@ export async function handleToolCall(
           {
             type: 'text',
             text:
-              preview.files.length > 0
+              preview.collisions.length > 0
+                ? '硬重置已阻止，存在路径冲突：' + preview.collisions.join('、')
+                : preview.files.length > 0
                 ? `hard 重置会丢弃这些文件的未提交改动：${preview.files.join('、')}`
                 : 'hard 重置不会丢弃任何未提交的改动。',
           },
@@ -1608,7 +1510,7 @@ export async function handleToolCall(
       const hash = String(rawArgs.hash ?? '');
       const message = typeof rawArgs.message === 'string' ? rawArgs.message : undefined;
       const result = await createTag(repoRoot, name_, hash, { message });
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [
           {
@@ -1623,7 +1525,8 @@ export async function handleToolCall(
     if (name === 'app_commit_log') {
       const ref = typeof rawArgs.ref === 'string' ? rawArgs.ref : undefined;
       const limit = typeof rawArgs.limit === 'number' ? rawArgs.limit : 60;
-      const logs = await getLog(repoRoot, limit, ref ? { ref } : {});
+      const skip = typeof rawArgs.skip === 'number' ? rawArgs.skip : 0;
+      const logs = await getLog(repoRoot, limit, { ref, skip });
       return {
         content: [
           { type: 'text', text: logs.length > 0 ? `已读取 ${logs.length} 条提交` : '该引用下没有提交。' },
@@ -1666,7 +1569,7 @@ export async function handleToolCall(
         : [];
       const side = rawArgs.side === 'all' ? 'all' : 'worktree';
       await discardFiles(repoRoot, files, { side });
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [
           {
@@ -1692,7 +1595,7 @@ export async function handleToolCall(
             ? rawArgs.targetSessionId
             : null;
       store.reassignFilesToSession(repoRoot, files, targetSessionId);
-      const panelData = await buildPanelData(store, { repoPath: repoRoot });
+      const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [{ type: 'text', text: '已更新文件会话归属。' }],
         structuredContent: { panelData },

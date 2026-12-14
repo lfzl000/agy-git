@@ -1,28 +1,44 @@
 :root {
   --bg-primary: var(--color-background-primary, #ffffff);
-  --bg-secondary: var(--color-background-secondary, #f5f6f8);
-  --bg-tertiary: var(--color-background-tertiary, #eceef2);
-  --bg-info: var(--color-background-info, #e8f1ff);
-  --bg-success: var(--color-background-success, #e7f6ec);
-  --bg-warning: var(--color-background-warning, #fff5e0);
-  --bg-danger: var(--color-background-danger, #fdeaea);
+  --bg-secondary: var(--color-background-secondary, #f7f8fa);
+  --bg-tertiary: var(--color-background-tertiary, #eef0f4);
+  --bg-info: var(--color-background-info, #edf4ff);
+  --bg-success: var(--color-background-success, #ebf8ef);
+  --bg-warning: var(--color-background-warning, #fef6e6);
+  --bg-danger: var(--color-background-danger, #fdeeee);
 
-  --text-primary: var(--color-text-primary, #1b1f24);
-  --text-secondary: var(--color-text-secondary, #57606a);
-  --text-tertiary: var(--color-text-tertiary, #8b949e);
-  --text-info: var(--color-text-info, #0969da);
-  --text-success: var(--color-text-success, #1a7f37);
+  --text-primary: var(--color-text-primary, #181b20);
+  --text-secondary: var(--color-text-secondary, #59636e);
+  --text-tertiary: var(--color-text-tertiary, #848d97);
+  --text-info: var(--color-text-info, #1d5fe6);
+  --text-success: var(--color-text-success, #16794f);
   --text-warning: var(--color-text-warning, #9a6700);
-  --text-danger: var(--color-text-danger, #cf222e);
+  --text-danger: var(--color-text-danger, #c92a2a);
 
-  --border-primary: var(--color-border-primary, #d8dee4);
-  --border-secondary: var(--color-border-secondary, #e5e8ec);
-  --ring-primary: var(--color-ring-primary, #0969da);
+  --accent-solid: #1d5fe6;
+  --accent-solid-hover: #174fc4;
+  --danger-solid: #c92a2a;
+  --danger-solid-hover: #b02222;
 
-  --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  --border-primary: var(--color-border-primary, #dfe3e8);
+  --border-secondary: var(--color-border-secondary, #eceff3);
+  --ring-primary: var(--color-ring-primary, #1d5fe6);
+
+  --surface-hover: rgba(0, 0, 0, 0.045);
+  --surface-active: rgba(29, 95, 230, 0.08);
+  --diff-add-bg: rgba(22, 121, 79, 0.09);
+  --diff-del-bg: rgba(201, 42, 42, 0.09);
+  --diff-hunk-bg: rgba(29, 95, 230, 0.06);
+
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --font-ui: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif);
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  /* Aliases used by tab & drawer components */
+  /* Aliases preserved for host/component compatibility */
   --ag-bg-primary: var(--bg-primary);
   --ag-bg-secondary: var(--bg-secondary);
   --ag-bg-tertiary: var(--bg-tertiary);
@@ -40,28 +56,54 @@
   --ag-border-primary: var(--border-primary);
   --ag-border-secondary: var(--border-secondary);
   --ag-mono: var(--font-mono);
+
+  /* Lane palette for commit graph */
+  --graph-1: #3b7be5;
+  --graph-2: #229456;
+  --graph-3: #c78b1b;
+  --graph-4: #c4571a;
+  --graph-5: #8a5be0;
+  --graph-6: #189e90;
 }
 
 [data-theme='dark'] {
-  --bg-primary: var(--color-background-primary, #14171c);
-  --bg-secondary: var(--color-background-secondary, #1c2128);
-  --bg-tertiary: var(--color-background-tertiary, #252b35);
-  --bg-info: var(--color-background-info, #172a45);
-  --bg-success: var(--color-background-success, #132c1d);
-  --bg-warning: var(--color-background-warning, #35270b);
-  --bg-danger: var(--color-background-danger, #3a191c);
+  --bg-primary: var(--color-background-primary, #131519);
+  --bg-secondary: var(--color-background-secondary, #191c22);
+  --bg-tertiary: var(--color-background-tertiary, #22262f);
+  --bg-info: var(--color-background-info, rgba(59, 130, 246, 0.14));
+  --bg-success: var(--color-background-success, rgba(52, 184, 108, 0.13));
+  --bg-warning: var(--color-background-warning, rgba(217, 155, 42, 0.14));
+  --bg-danger: var(--color-background-danger, rgba(239, 83, 80, 0.14));
 
-  --text-primary: var(--color-text-primary, #e6edf3);
-  --text-secondary: var(--color-text-secondary, #9da7b3);
-  --text-tertiary: var(--color-text-tertiary, #6e7681);
-  --text-info: var(--color-text-info, #58a6ff);
-  --text-success: var(--color-text-success, #3fb950);
-  --text-warning: var(--color-text-warning, #d29922);
-  --text-danger: var(--color-text-danger, #f85149);
+  --text-primary: var(--color-text-primary, #e4e8ee);
+  --text-secondary: var(--color-text-secondary, #959fa9);
+  --text-tertiary: var(--color-text-tertiary, #67707c);
+  --text-info: var(--color-text-info, #6ba6ff);
+  --text-success: var(--color-text-success, #4ac276);
+  --text-warning: var(--color-text-warning, #d9a036);
+  --text-danger: var(--color-text-danger, #f06a65);
 
-  --border-primary: var(--color-border-primary, #30363d);
-  --border-secondary: var(--color-border-secondary, #262c34);
-  --ring-primary: var(--color-ring-primary, #58a6ff);
+  --accent-solid: #2b6be0;
+  --accent-solid-hover: #3877eb;
+  --danger-solid: #c93b37;
+  --danger-solid-hover: #db4844;
+
+  --border-primary: var(--color-border-primary, #282d37);
+  --border-secondary: var(--color-border-secondary, #1f232c);
+  --ring-primary: var(--color-ring-primary, #4c8bf5);
+
+  --surface-hover: rgba(255, 255, 255, 0.045);
+  --surface-active: rgba(107, 166, 255, 0.1);
+  --diff-add-bg: rgba(74, 194, 118, 0.11);
+  --diff-del-bg: rgba(240, 106, 101, 0.11);
+  --diff-hunk-bg: rgba(107, 166, 255, 0.08);
+
+  --graph-1: #6ba6ff;
+  --graph-2: #4ac276;
+  --graph-3: #d9a036;
+  --graph-4: #e8894a;
+  --graph-5: #b28aff;
+  --graph-6: #42c9ba;
 }
 
 * {
@@ -78,9 +120,32 @@ body,
   background: var(--bg-primary);
   color: var(--text-primary);
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: 12.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Subtle native-style scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 3px;
+}
+
+*:hover::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-tertiary) 35%, transparent);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-tertiary) 55%, transparent);
 }
 
 .app-shell {
@@ -90,31 +155,28 @@ body,
   height: 100vh;
   min-width: 0;
   padding-bottom: var(--host-composer-clearance);
-  /* No max-width: the panel fills whatever the host gives it. The auxiliary
-     pane is narrow by construction and the global view can be very wide; a
-     fixed cap only leaves dead space in the wide case. */
   overflow: hidden;
   overflow-x: hidden;
+  background: var(--bg-primary);
 }
 
-/* Antigravity floats its chat composer over the bottom of the expanded view.
-   The wide layout also covers global views that omit the fullscreen signal. */
 .app-shell[data-layout='wide'],
 .app-shell[data-fullscreen='true'] {
   --host-composer-clearance: 80px;
 }
 
-/* Header */
+/* ---------------------------------------------------------------------------
+   Header (calm unified top chrome, no heavy slab)
+   ------------------------------------------------------------------------- */
+
 .header {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--border-primary);
-  background: var(--bg-secondary);
+  gap: 4px;
+  padding: 7px 12px 6px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
   flex-shrink: 0;
-  /* The panel is often narrower than the toolbar row's max-content width; clip
-     rather than let a button push the whole shell into horizontal scroll. */
   min-width: 0;
   overflow: hidden;
 }
@@ -124,8 +186,6 @@ body,
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  /* Let the row shrink: without min-width:0 the flex children keep their
-     max-content width and the row scrolls the whole panel sideways. */
   min-width: 0;
 }
 
@@ -134,20 +194,14 @@ body,
 }
 
 .header-row--sync {
-  gap: 8px;
-  /* The identity block, the branch pill and the segmented remote control cannot
-     all fit in a ~320px panel; wrapping puts the remote actions on their own
-     row instead of clipping the push button off the right edge. */
+  gap: 6px 8px;
   flex-wrap: wrap;
 }
 
-/* Repository identity: read-only text, not a control. The panel follows the
-   session's workspace, so there is nothing to pick here — the block states what
-   was resolved and where it came from. */
 .repo-identity {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
   flex: 1 1 auto;
   color: var(--text-primary);
@@ -163,11 +217,10 @@ body,
   flex: none;
   font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   white-space: nowrap;
 }
 
-/* The absolute path is the part that can shrink: the repository's name already
-   identifies it in the common case, and a full path is mostly scrollback. */
 .repo-identity__path {
   min-width: 0;
   overflow: hidden;
@@ -183,59 +236,52 @@ body,
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex: none;
   margin-left: auto;
 }
 
-.text-input:focus,
-.commit-textarea:focus {
-  border-color: var(--ring-primary);
-}
-
+/* Inline branch indicator: clean mono label, no pill bubble */
 .branch-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
   font-family: var(--font-mono);
   max-width: 45%;
   overflow: hidden;
   white-space: nowrap;
 }
 
-/* The branch name is the only shrinkable part: the ahead/behind counters must
-   stay legible even when the name is elided. */
 .branch-pill__name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-weight: 500;
 }
 
-/* Remote actions as a segmented control.
+.sync-counts {
+  color: var(--text-info);
+  font-weight: 600;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
-   These were `btn-xs` chips (11px text, 2px vertical padding) sitting beside a
-   mono branch pill, which made the three most-used remote actions the smallest
-   interactive targets in the panel. They now share one framed group, each with
-   a 14px icon + 12.5px label at a 28px height, so they read as a real control
-   and are easy to hit at any panel width. */
+/* Remote actions: understated segmented hairline bar */
 .sync-group {
   display: flex;
   align-items: stretch;
-  /* Content-sized and never stretched: three buttons stretched across a 1400px
-     header read as a toolbar of giant labels. When the row cannot hold the pill
-     beside it, `flex-wrap` on the row drops it to a second line, where it
-     still fits at 320px. */
   flex: none;
   margin-left: auto;
   max-width: 100%;
   border: 1px solid var(--border-primary);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
   background: var(--bg-primary);
 }
@@ -244,16 +290,16 @@ body,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   flex: none;
-  min-height: 28px;
-  padding: 0 12px;
+  min-height: 24px;
+  padding: 0 9px;
   border: none;
   border-left: 1px solid var(--border-primary);
   background: transparent;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   font: inherit;
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -265,120 +311,118 @@ body,
 }
 
 .sync-btn:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 .sync-btn:disabled {
   color: var(--text-tertiary);
+  opacity: 0.5;
   cursor: not-allowed;
   background: transparent;
 }
 
 .sync-btn:focus-visible {
-  outline: 2px solid var(--ring-primary);
-  outline-offset: -2px;
+  outline: 1.5px solid var(--ring-primary);
+  outline-offset: -1.5px;
 }
 
-/* Push is the remote write: it carries the accent so it is not mistaken for a
-   read-only refresh action. */
+/* Push gets a calm tint only when ahead > 0 — never competes with Commit CTA */
 .sync-btn--primary {
-  background: var(--text-info);
-  color: #ffffff;
+  background: var(--bg-info);
+  color: var(--text-info);
 }
 
 .sync-btn--primary:hover:not(:disabled) {
-  background: var(--text-info);
-  opacity: 0.92;
+  background: color-mix(in srgb, var(--text-info) 18%, transparent);
+  color: var(--text-info);
 }
 
 .sync-btn--primary:disabled {
-  background: var(--bg-tertiary);
+  background: transparent;
   color: var(--text-tertiary);
-  opacity: 0.7;
+  opacity: 0.5;
 }
 
-/* Pull merges into the current branch, so its arrow points at a line rather
-   than a bare vertical one: the two read actions are not identical. */
-.sync-btn__icon--merge {
-  transform: rotate(180deg);
-}
+/* ---------------------------------------------------------------------------
+   Buttons & Inputs
+   ------------------------------------------------------------------------- */
 
-.sync-counts {
-  color: var(--text-info);
-  font-weight: 600;
-}
-
-/* Buttons */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 5px 9px;
-  border-radius: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-primary);
   background: var(--bg-primary);
   color: var(--text-primary);
+  font: inherit;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+  transition: background 0.12s, border-color 0.12s, color 0.12s, opacity 0.12s;
   white-space: nowrap;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--text-tertiary) 45%, var(--border-primary));
 }
 
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: not-allowed;
 }
 
 .btn-sm {
-  padding: 3px 7px;
-  font-size: 11px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
 }
 
 .btn-xs {
-  padding: 2px 5px;
-  font-size: 11px;
-  border-radius: 4px;
+  height: 22px;
+  padding: 0 6px;
+  font-size: 11.5px;
+  border-radius: var(--radius-xs);
 }
 
 .btn-primary {
-  background: var(--text-info);
-  border-color: var(--text-info);
+  background: var(--accent-solid);
+  border-color: transparent;
   color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
-  opacity: 0.92;
-  background: var(--text-info);
+  background: var(--accent-solid-hover);
+  border-color: transparent;
 }
 
 .btn-commit-primary {
-  /* Content-sized, not full-width: it sits at the end of the action row like a
-     primary button in any IDE, and a bar spanning the footer would give the one
-     irreversible action the most visual weight on the page. */
   flex: none;
-  padding: 7px 16px;
-  border-radius: 7px;
-  font-size: 12.5px;
-  font-weight: 600;
-  background: var(--text-info);
-  border: 1px solid var(--text-info);
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--accent-solid);
+  border: 1px solid transparent;
   color: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
 }
 
 .btn-commit-primary:hover:not(:disabled) {
-  opacity: 0.93;
-  background: var(--text-info);
+  background: var(--accent-solid-hover);
+  border-color: transparent;
 }
 
 .btn-commit-primary:disabled {
-  box-shadow: none;
+  background: var(--bg-tertiary);
+  color: var(--text-tertiary);
+  border-color: var(--border-primary);
+  opacity: 0.7;
 }
 
 .btn-danger {
@@ -389,6 +433,18 @@ body,
 
 .btn-danger:hover:not(:disabled) {
   background: var(--bg-danger);
+  border-color: transparent;
+}
+
+.btn-danger-solid {
+  background: var(--danger-solid);
+  border-color: transparent;
+  color: #ffffff;
+}
+
+.btn-danger-solid:hover:not(:disabled) {
+  background: var(--danger-solid-hover);
+  border-color: transparent;
 }
 
 .btn-ghost {
@@ -398,17 +454,99 @@ body,
 }
 
 .btn-ghost:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: var(--surface-hover);
+  border-color: transparent;
   color: var(--text-primary);
 }
 
-/* Tabs */
+.inline-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex: 1;
+}
+
+.text-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.text-input:focus,
+.commit-textarea:focus {
+  border-color: var(--ring-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring-primary) 16%, transparent);
+}
+
+/* Custom minimal checkboxes — eliminates glaring native browser blue walls */
+.change-check,
+.checkbox-label input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-tertiary) 60%, transparent);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
+  display: inline-grid;
+  place-content: center;
+  transition: background 0.1s, border-color 0.1s;
+}
+
+.change-check:hover:not(:disabled),
+.checkbox-label input[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--text-secondary);
+}
+
+.change-check:checked,
+.checkbox-label input[type='checkbox']:checked {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 4.8 8.5 9.5 3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+
+.change-check:indeterminate {
+  background: color-mix(in srgb, var(--accent-solid) 80%, transparent);
+  border-color: var(--accent-solid);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M3 6h6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 10px 10px;
+}
+
+.change-check:disabled,
+.checkbox-label input[type='checkbox']:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ---------------------------------------------------------------------------
+   Tabs — crisp IDE underline bar (no pill bubbles)
+   ------------------------------------------------------------------------- */
+
 .tabs {
   display: flex;
+  align-items: stretch;
+  gap: 14px;
+  height: 31px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border-primary);
   background: var(--bg-primary);
-  padding: 0 8px;
-  gap: 2px;
   flex-shrink: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -418,56 +556,59 @@ body,
   display: none;
 }
 
-/* Tabs are pill-shaped with a raised selected state, matching the host's own
-   segmented controls rather than a text row with an underline. */
-.tabs {
-  padding: 6px 10px;
-  gap: 4px;
-}
-
 .tab-btn {
-  padding: 5px 12px;
-  border: 1px solid transparent;
-  border-radius: 999px;
+  position: relative;
+  padding: 0 2px;
+  border: none;
+  border-radius: 0;
   background: transparent;
   color: var(--text-secondary);
+  font: inherit;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition: color 0.12s;
 }
 
 .tab-btn:hover:not(.active) {
-  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 
 .tab-btn.active {
-  background: var(--bg-primary);
-  border-color: var(--border-primary);
   color: var(--text-primary);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.tab-btn.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--text-primary);
+  border-radius: 1px 1px 0 0;
 }
 
 .tab-badge {
-  padding: 0 5px;
-  border-radius: 999px;
-  font-size: 10px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
 }
 
 .tab-btn.active .tab-badge {
-  background: var(--bg-info);
-  color: var(--text-info);
+  color: var(--text-secondary);
 }
 
-/* Main scroll area */
+/* ---------------------------------------------------------------------------
+   Main body
+   ------------------------------------------------------------------------- */
+
 .main-body {
   flex: 1;
   min-height: 0;
@@ -479,168 +620,56 @@ body,
   gap: 10px;
 }
 
-/* Commit box: laid out in the footer block further down ("Commit box" under the
-   changes page), so the page's geometry lives in one place. */
-
-.commit-header {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  flex-wrap: wrap;
+.main-body--wide,
+.main-body--stacked {
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
 }
 
-.commit-textarea {
-  width: 100%;
-  min-height: 64px;
-  resize: vertical;
-  padding: 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-primary);
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.45;
-  outline: none;
+.main-body--changes {
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  min-height: 0;
 }
 
-.commit-header__meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-/* One action row: trailer / amend on the left, the two generation entries and
-   the primary commit on the right. It wraps in a narrow panel rather than
-   shrinking the primary button below a usable size. */
-.commit-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.commit-actions__spacer {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.commit-actions__generate {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: nowrap;
-}
-
-/* Keep the footer compact when the list and diff panes are stacked. */
-.workspace--stacked .commit-card {
-  padding: 8px 10px 10px;
-  gap: 6px;
-}
-
-.workspace--stacked .commit-header {
-  display: none;
-}
-
-.workspace--stacked .commit-textarea {
-  min-height: 44px;
-}
-
-.workspace--stacked .commit-actions__generate .btn:first-child {
-  display: none;
-}
-
-/* Narrow: the primary action takes the whole line. Left content-sized it
-   wrapped alone and looked like a stray chip under the row rather than the
-   button the whole footer exists for. */
-.changes-page[data-layout='narrow'] .btn-commit-primary {
-  order: 1;
-  flex: 1 1 100%;
-}
-
-.changes-page[data-layout='narrow'] .commit-actions__generate {
-  margin-left: auto;
-}
-
-.checkbox-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  user-select: none;
-}
-
-.char-count {
-  font-size: 11px;
-  color: var(--text-tertiary);
-  font-family: var(--font-mono);
-}
-
-.char-count.warn {
-  color: var(--text-warning);
-}
-
-.rule-preview {
-  padding: 8px;
-  border-radius: 6px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-secondary);
-  font-size: 11px;
-  color: var(--text-secondary);
-  white-space: pre-wrap;
-  max-height: 180px;
+.main-body--settings {
   overflow-y: auto;
-  font-family: var(--font-mono);
+  padding: 16px 12px;
 }
 
 /* ---------------------------------------------------------------------------
-   Changes page (see components/ChangesPage.tsx)
-
-   One screen: a fixed stats/tools bar, the only scrolling region (the change
-   list), and a fixed commit box. The page owns that geometry so the commit box
-   is reachable without scrolling past a thousand rows — a sticky box inside a
-   page-level scrollport would sit on top of the rows instead.
-
-   Rows are deliberately dense (24px) and borderless: this is a tree of files,
-   not a stack of cards. Selection is carried by a tinted row plus a left bar,
-   the same language the overview's commit list uses, so the two lists read as
-   one panel.
+   Changes page (stats + toolbar / scrolling tree / pinned commit footer)
    ------------------------------------------------------------------------- */
 
 .changes-page {
   display: flex;
+  container-type: inline-size;
   flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
-/* The list is the page's only scrollport, in every layout mode. The stats bar,
-   the tool row and the commit box stay put around it: the commit box at the
-   end of a thousand rows is only reachable by scrolling past all of them. */
 .changes-page__list {
   flex: 1;
-  min-height: 0;
+  min-height: 132px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 4px 0 8px;
+  padding: 2px 0 6px;
 }
 
-/* --- stats bar ---------------------------------------------------------- */
-
+/* Quiet single-line status & toolbar strip — zero pill soup */
 .stats-bar {
   display: flex;
   align-items: center;
-  gap: 6px 10px;
+  gap: 4px 10px;
   flex-wrap: wrap;
   flex-shrink: 0;
-  padding: 8px 12px;
-  min-height: 34px;
-  box-sizing: border-box;
+  padding: 5px 12px;
+  min-height: 30px;
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-primary);
 }
@@ -648,7 +677,7 @@ body,
 .stats-bar__chips {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -656,77 +685,71 @@ body,
 .stats-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-tertiary);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
-/* The file count is the headline number: no fill, larger type, primary text. */
 .stats-chip--count {
-  background: transparent;
-  padding-left: 0;
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
 .stats-chip--lines {
   font-family: var(--font-mono);
-  background: var(--bg-tertiary);
+  font-size: 11px;
 }
 
 .stats-add {
   color: var(--text-success);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .stats-del {
   color: var(--text-danger);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .stats-chip--staged {
-  background: var(--bg-success);
   color: var(--text-success);
 }
 
 .stats-chip--modified {
-  background: var(--bg-warning);
-  color: var(--text-warning);
-}
-
-.stats-chip--untracked {
-  background: var(--bg-tertiary);
   color: var(--text-secondary);
 }
 
-.stats-chip--conflict {
-  background: var(--bg-danger);
-  color: var(--text-danger);
+.stats-chip--untracked {
+  color: var(--text-tertiary);
 }
 
-/* A caveat about the numbers ("simplified", "includes binary"): muted and
-   dotted-underlined, because it qualifies the chips beside it rather than
-   being one of them. */
+.stats-chip--conflict {
+  color: var(--text-danger);
+  font-weight: 600;
+}
+
 .stats-chip__note {
   color: var(--text-tertiary);
-  font-size: 11px;
+  font-size: 10.5px;
   white-space: nowrap;
   text-decoration: underline dotted;
   text-underline-offset: 2px;
   cursor: help;
 }
 
+.stats-chip__note--partial {
+  color: var(--text-tertiary);
+}
+
 .stats-bar__meta {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -740,16 +763,12 @@ body,
 .stats-bar__actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
-  /* Trailing on its own row once the chips and times claim the first: the
-     tools are the one part of the bar that must never be clipped. */
+  max-width: 100%;
   margin-left: auto;
 }
 
-/* Narrow: chips → tools → timestamps. The tools sit directly under the chips
-   they act on, and the timestamps (least actioned information on the page)
-   take the last line instead of pushing the eight icon buttons one row down. */
 .changes-page[data-layout='narrow'] .stats-bar__actions {
   order: 0;
   margin-left: 0;
@@ -761,11 +780,11 @@ body,
   margin-left: 0;
 }
 
-/* --- tool row ----------------------------------------------------------- */
-
+/* Tool row */
 .change-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 2px;
   min-width: 0;
 }
@@ -775,37 +794,35 @@ body,
   min-width: 4px;
 }
 
-/* One square control per action. The label lives in `title`/`aria-label`: at
-   320px eight labelled buttons wrap into three rows and eat the list's height. */
 .tool-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
   flex: none;
-  transition: background 0.12s, color 0.12s;
+  transition: background 0.1s, color 0.1s;
 }
 
 .tool-btn:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
 .tool-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.32;
   cursor: not-allowed;
 }
 
 .tool-btn:focus-visible {
-  outline: 2px solid var(--ring-primary);
-  outline-offset: -2px;
+  outline: 1.5px solid var(--ring-primary);
+  outline-offset: -1.5px;
 }
 
 .tool-btn--danger:hover:not(:disabled) {
@@ -818,48 +835,47 @@ body,
   height: 22px;
 }
 
-/* The view switch reads as a pressed control: it changes presentation rather
-   than performing an action, so a flat glyph would look like one more verb. */
 .change-toolbar__view {
-  background: var(--bg-tertiary);
   color: var(--text-secondary);
 }
 
 .change-toolbar__view:hover:not(:disabled) {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
-/* --- rows --------------------------------------------------------------- */
+/* ---------------------------------------------------------------------------
+   Change list & tree rows (VS Code / Zed density)
+   ------------------------------------------------------------------------- */
 
 .change-list {
   display: flex;
   flex-direction: column;
 }
 
-/* A group header is a quiet caption, not a card: the file rows are the
-   content, and a framed header per group turned four short lists into four
-   stacked cards that pushed the commit box off screen. */
 .change-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: 26px;
-  padding: 2px 12px 2px 6px;
-  background: var(--bg-secondary);
+  min-height: 25px;
+  padding: 2px 10px 2px 6px;
+  margin-top: 2px;
+  background: transparent;
   border-bottom: 1px solid var(--border-secondary);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--text-secondary);
-  /* Not sticky: sticky siblings at the same `top` overlap instead of stacking,
-     so the second header slid over the first and left a sliver of it showing.
-     A 26px header repeating every few rows is not worth that artifact. */
+}
+
+.change-head:first-child {
+  margin-top: 0;
 }
 
 .change-head--current {
   box-shadow: inset 2px 0 0 var(--text-info);
 }
 
-.change-head__fold {
+.change-head__fold,
+.change-dir__fold {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -867,37 +883,34 @@ body,
   height: 18px;
   padding: 0;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text-tertiary);
   cursor: pointer;
   flex: none;
 }
 
-.change-head__fold:hover {
-  background: var(--bg-tertiary);
+.change-head__fold:hover,
+.change-dir__fold:hover {
+  background: var(--surface-hover);
   color: var(--text-primary);
 }
 
 .change-head__title {
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--text-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
 }
 
-.change-head__count {
+.change-head__count,
+.change-dir__count {
   flex: none;
-  min-width: 16px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
   color: var(--text-tertiary);
-  font-size: 10px;
-  line-height: 15px;
-  text-align: center;
+  font-size: 10.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
@@ -913,35 +926,14 @@ body,
   display: flex;
   align-items: center;
   gap: 5px;
-  min-height: 26px;
+  min-height: 24px;
   padding-right: 8px;
   font-size: 12px;
   color: var(--text-secondary);
-  font-weight: 600;
 }
 
 .change-dir:hover {
-  background: var(--bg-secondary);
-}
-
-.change-dir__fold {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  flex: none;
-}
-
-.change-dir__fold:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
+  background: var(--surface-hover);
 }
 
 .change-dir__icon {
@@ -954,17 +946,7 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
-}
-
-.change-dir__count {
-  flex: none;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  color: var(--text-tertiary);
-  font-size: 10px;
-  line-height: 15px;
-  font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 
 .change-dir__actions {
@@ -973,12 +955,15 @@ body,
   align-items: center;
   gap: 2px;
   flex: none;
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s;
 }
 
 .change-dir:hover .change-dir__actions,
 .change-dir:focus-within .change-dir__actions {
-  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .change-row {
@@ -990,50 +975,34 @@ body,
   align-items: center;
   gap: 6px;
   width: 100%;
-  min-height: 28px;
+  min-width: 0;
+  min-height: 26px;
   padding-right: 8px;
   font-size: 12px;
+  transition: background 0.08s;
 }
 
 .change-row__main:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
-/* Selected rows get a tint, not a highlight block. The whole list is selected
-   by default (the current session's files), so a saturated fill turned the
-   entire panel into a blue slab; the checkbox carries the state and the tint
-   only groups the picked rows together. */
+/* Checked rows stay quiet (checkbox carries checked state); only active diff row gets highlight */
 .change-row__main--selected {
-  background: color-mix(in srgb, var(--text-info) 4%, transparent);
+  background: transparent;
 }
 
-.change-row__main--selected:hover {
-  background: color-mix(in srgb, var(--text-info) 10%, transparent);
+.change-row[data-active='true'] .change-row__main {
+  background: var(--surface-active);
+  box-shadow: inset 2px 0 0 var(--text-info);
 }
 
-.change-check {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--text-info);
-  cursor: pointer;
-}
-
-.change-check:disabled {
-  cursor: not-allowed;
-}
-
-/* Status letter: colour carries the kind, the letter carries it again for
-   anyone who cannot rely on colour. */
 .change-status {
   flex: none;
-  /* Two letters wide: `MM` (staged + worktree) must not wrap or clip. */
-  min-width: 16px;
+  min-width: 15px;
   text-align: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 
@@ -1058,8 +1027,6 @@ body,
   color: var(--text-danger);
 }
 
-/* The path is the row's main control: the name never truncates, the directory
-   (which the tree already shows) is what ellipsizes. */
 .change-row__path {
   display: flex;
   align-items: baseline;
@@ -1073,22 +1040,17 @@ body,
   font: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: 4px;
-}
-
-.change-row__path:hover .change-row__name {
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  border-radius: var(--radius-xs);
 }
 
 .change-row__path:focus-visible {
-  outline: 2px solid var(--ring-primary);
+  outline: 1.5px solid var(--ring-primary);
   outline-offset: 1px;
 }
 
 .change-row__name {
   flex: none;
-  font-weight: 500;
+  font-weight: 450;
   white-space: nowrap;
 }
 
@@ -1111,25 +1073,171 @@ body,
   color: var(--text-tertiary);
 }
 
-/* Row actions occupy a fixed lane and only become visible on hover: always-on
-   glyph clusters in every row read as a button grid and steal the path's
-   width. Focus-within keeps them reachable from the keyboard. */
+/* Inline staged indicator inside a file row: subtle tiny tag, not a pill */
+.change-row__main .stats-chip {
+  flex: none;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-success);
+  color: var(--text-success);
+}
+
+/* Strictly hover / keyboard-focus reveal: eliminates the permanent icon grid */
 .change-row__actions {
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex: none;
-  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.1s;
 }
 
 .change-row__main:hover .change-row__actions,
-.change-row__main:focus-within .change-row__actions,
-.change-row__main--selected .change-row__actions {
-  visibility: visible;
+.change-row__main:focus-within .change-row__actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 
-/* --- legacy shared bits still used by the stash overlay ------------------ */
+/* ---------------------------------------------------------------------------
+   Commit box (focused composer pinned at the bottom)
+   ------------------------------------------------------------------------- */
+
+.commit-card {
+  flex-shrink: 0;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.changes-page > .commit-card {
+  margin: 0;
+  border-width: 1px 0 0;
+  border-radius: 0;
+  padding: 8px 12px 10px;
+}
+
+.commit-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.commit-header__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.commit-textarea {
+  width: 100%;
+  min-height: 62px;
+  resize: vertical;
+  padding: 7px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-primary);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.commit-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.commit-card .commit-textarea {
+  resize: none;
+}
+
+.commit-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.commit-actions__spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.commit-actions__generate {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+
+.workspace--stacked .commit-card {
+  padding: 7px 10px 8px;
+  gap: 5px;
+}
+
+.workspace--stacked .commit-textarea {
+  min-height: 44px;
+}
+
+.changes-page[data-layout='narrow'] .btn-commit-primary {
+  order: 1;
+  flex: 1 1 100%;
+}
+
+.changes-page[data-layout='narrow'] .commit-actions__generate {
+  margin-left: auto;
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.char-count {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.char-count.warn {
+  color: var(--text-warning);
+  font-weight: 600;
+}
+
+.rule-preview {
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-secondary);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  line-height: 1.55;
+}
+
+/* ---------------------------------------------------------------------------
+   Legacy shared list styles (stash dialog)
+   ------------------------------------------------------------------------- */
 
 .file-list {
   display: flex;
@@ -1139,8 +1247,8 @@ body,
 .file-row {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 7px 12px;
   border-bottom: 1px solid var(--border-secondary);
   font-size: 12px;
 }
@@ -1150,19 +1258,17 @@ body,
 }
 
 .file-row:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
-/* Row action cluster: keeps buttons together and out of the row's flex flow. */
 .row-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   flex-shrink: 0;
   flex-wrap: nowrap;
 }
 
-/* Secondary metadata text inside a group header or row. */
 .group-meta {
   font-size: 11px;
   color: var(--text-tertiary);
@@ -1170,15 +1276,13 @@ body,
   flex-shrink: 0;
 }
 
-/* Session badge: the stash ref and an unassigned session both use this. */
 .badge-session {
   display: inline-flex;
   align-items: center;
-  padding: 0 5px;
-  height: 16px;
-  border-radius: 4px;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
   flex-shrink: 0;
   background: var(--bg-tertiary);
@@ -1186,7 +1290,6 @@ body,
   font-family: var(--font-mono);
 }
 
-/* File name in the stash overlay. */
 .file-name {
   font-weight: 500;
   white-space: nowrap;
@@ -1194,32 +1297,16 @@ body,
   text-overflow: ellipsis;
 }
 
-/* Inputs *//* Inputs */
-.inline-form {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  flex: 1;
-}
+/* ---------------------------------------------------------------------------
+   Diff viewer (inline pane & drawer)
+   ------------------------------------------------------------------------- */
 
-.text-input {
-  flex: 1;
-  min-width: 0;
-  padding: 5px 8px;
-  border-radius: 6px;
-  border: 1px solid var(--border-primary);
-  background: var(--bg-primary);
-  color: var(--text-primary);
-  font-size: 12px;
-  outline: none;
-}
-
-/* Diff drawer & lines */
 .diff-overlay {
   position: fixed;
   inset: 0;
   padding-bottom: var(--host-composer-clearance);
-  background: rgba(0, 0, 0, 0.38);
+  background: rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(2px);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -1229,23 +1316,25 @@ body,
 .diff-panel {
   display: flex;
   flex-direction: column;
-  max-height: 82vh;
+  height: min(82vh, calc(100vh - var(--host-composer-clearance)));
   min-height: 0;
   background: var(--bg-primary);
   border-top: 1px solid var(--border-primary);
-  border-radius: 10px 10px 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   overflow: hidden;
-  box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.24);
 }
 
-.diff-header {
+.diff-header,
+.diff-pane__header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-primary);
+  min-height: 32px;
+  padding: 5px 12px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-secondary);
   flex-shrink: 0;
 }
 
@@ -1253,18 +1342,30 @@ body,
   flex: 1;
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
+  color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.diff-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-secondary);
+  background: var(--bg-primary);
+  font-size: 11px;
+  color: var(--text-secondary);
 }
 
 .diff-content {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 6px 0;
+  padding: 4px 0 12px;
   font-family: var(--font-mono);
   font-size: 11.5px;
   line-height: 1.55;
@@ -1272,28 +1373,37 @@ body,
 }
 
 .diff-line {
-  padding: 0 12px;
+  padding: 0 10px 0 6px;
+  width: max-content;
+  min-width: 100%;
   white-space: pre;
   color: var(--text-primary);
   border-left: 2px solid transparent;
 }
 
 .diff-line.add {
-  background: var(--bg-success);
+  background: var(--diff-add-bg);
   color: var(--text-primary);
   border-left-color: var(--text-success);
 }
 
 .diff-line.del {
-  background: var(--bg-danger);
+  background: var(--diff-del-bg);
   color: var(--text-primary);
   border-left-color: var(--text-danger);
 }
 
 .diff-line.hunk {
-  background: var(--bg-info);
+  display: block;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  border: 0;
+  border-left: 2px solid transparent;
+  padding: 2px 10px 2px 6px;
+  margin-top: 2px;
+  background: var(--diff-hunk-bg);
   color: var(--text-info);
-  border-left-color: transparent;
 }
 
 .diff-line.meta {
@@ -1301,120 +1411,132 @@ body,
   border-left-color: transparent;
 }
 
-/* Empty & Toast */
-.empty-state {
-  padding: 28px 14px;
+.diff-numbers {
+  display: inline-flex;
+  gap: 4px;
+  color: var(--text-tertiary);
+  user-select: none;
+  margin-right: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.diff-numbers span {
+  width: 4ch;
+  text-align: right;
+}
+
+.diff-line[data-match='true'] mark {
+  background: #f5b942;
+  color: #141619;
+  border-radius: 2px;
+}
+
+.diff-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.diff-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 12px;
+  color: var(--text-tertiary);
+  font-size: 12px;
   text-align: center;
-  color: var(--text-secondary);
-  border: 1px dashed var(--border-primary);
-  border-radius: 8px;
+}
+
+/* ---------------------------------------------------------------------------
+   Empty state, Toast & Inline notices
+   ------------------------------------------------------------------------- */
+
+.empty-state {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-tertiary);
   font-size: 12px;
 }
 
 .toast {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  bottom: calc(12px + var(--host-composer-clearance));
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 12px;
-  font-weight: 500;
-  z-index: 50;
+  flex: none;
+  align-self: flex-end;
+  margin: 6px 12px 0;
+  max-width: calc(100% - 24px);
+  max-height: 20vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
 }
 
 .toast.info {
   background: var(--bg-info);
   color: var(--text-info);
-  border: 1px solid var(--text-info);
+  border: 1px solid color-mix(in srgb, var(--text-info) 30%, transparent);
 }
 
 .toast.success {
   background: var(--bg-success);
   color: var(--text-success);
-  border: 1px solid var(--text-success);
+  border: 1px solid color-mix(in srgb, var(--text-success) 30%, transparent);
 }
 
 .toast.error {
   background: var(--bg-danger);
   color: var(--text-danger);
-  border: 1px solid var(--text-danger);
+  border: 1px solid color-mix(in srgb, var(--text-danger) 35%, transparent);
 }
 
-/* Inline notice banner: a condition of the repository itself (conflicts,
-   detached HEAD), distinct from the transient toast at the bottom. */
 .notice {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--border-secondary);
-  font-size: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-secondary);
+  font-size: 11.5px;
   line-height: 1.5;
   flex-shrink: 0;
 }
 
 .notice-warn {
   background: var(--bg-warning);
-  border-color: var(--text-warning);
+  border-color: color-mix(in srgb, var(--text-warning) 30%, transparent);
   color: var(--text-warning);
 }
 
 /* ---------------------------------------------------------------------------
-   Layout modes (see src/ui/layout.ts)
-
-   wide    : list and diff side by side
-   stacked : list above, diff below, drag ratio shared across tabs
-   narrow  : the pre-existing single column; the diff opens in the drawer
+   Settings page
    ------------------------------------------------------------------------- */
 
-.main-body--wide,
-.main-body--stacked {
-  /* The two-pane layouts manage their own scrolling, so the body must not
-     scroll (that would give two nested scrollbars). */
-  overflow: hidden;
-  padding: 0;
-  gap: 0;
-}
-
-/* The changes page manages its own geometry (one scrolling list between two
-   fixed bars) in every layout mode, so the body must not add a second scroll
-   container or padding it would have to fight. */
-.main-body--changes {
-  overflow: hidden;
-  padding: 0;
-  gap: 0;
-  min-height: 0;
-}
-
-.main-body--settings {
-  overflow-y: auto;
-  padding: 16px 12px;
-}
-
 .settings-page {
-  width: min(100%, 640px);
+  width: min(100%, 600px);
   margin-inline: auto;
 }
 
 .settings-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   border: 1px solid var(--border-primary);
-  border-radius: 8px;
+  border-radius: var(--radius-lg);
   background: var(--bg-secondary);
-  padding: 14px;
+  padding: 16px;
 }
 
 .settings-label {
+  font-size: 12px;
   font-weight: 600;
+  color: var(--text-primary);
 }
 
 .settings-rule-sources {
@@ -1428,15 +1550,21 @@ body,
 }
 
 .settings-rule-sources legend {
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   padding: 0;
 }
 
 .settings-rule-source {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
   cursor: pointer;
+}
+
+.settings-rule-source input[type='radio'] {
+  accent-color: var(--accent-solid);
 }
 
 .settings-section .commit-textarea:focus-visible {
@@ -1446,7 +1574,12 @@ body,
 .settings-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
 }
+
+/* ---------------------------------------------------------------------------
+   Two-pane Workspace & Hairline Split Handle
+   ------------------------------------------------------------------------- */
 
 .workspace {
   display: flex;
@@ -1454,8 +1587,6 @@ body,
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  /* `--split-pct` is set inline from the persisted ratio; the divider and the
-     list pane both read it, so one value keeps them in sync. */
   --split-pct: 55%;
 }
 
@@ -1468,88 +1599,70 @@ body,
 }
 
 .workspace--wide .workspace__list {
-  /* The list owns exactly the split fraction of the width. `flex: none` keeps
-     grow/shrink out of the equation: with either, the pane would absorb part of
-     the leftover space and the divider would drift away from the pointer. */
   flex: none;
   width: var(--split-pct);
+  min-width: 304px;
+  max-width: calc(100% - 285px);
 }
 
 .workspace--stacked .workspace__list {
   flex: none;
-  height: var(--split-pct);
+  height: min(var(--split-pct), calc(100% - 148px));
+  min-height: 410px;
 }
 
 .workspace__list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 10px 12px;
-}
-
-.workspace--wide .workspace__list {
-  min-width: 240px;
-}
-
-.workspace--stacked .workspace__list {
-  min-height: 120px;
+  padding: 0;
 }
 
 .workspace__diff {
   display: flex;
   flex-direction: column;
-  /* The only pane that grows: it always takes whatever the list leaves. */
   flex: 1 1 0;
   min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--border-primary);
   background: var(--bg-primary);
 }
 
-.workspace--stacked .workspace__diff {
-  border-left: none;
-  border-top: 1px solid var(--border-primary);
-}
-
-/* Divider. Its hit area is wider than its visible hairline so it is easy to
-   grab without looking like a heavy bar. */
+/* Hairline 1px splitter with a generous invisible drag zone */
 .split-handle {
-  flex: 0 0 5px;
+  flex: 0 0 1px;
   position: relative;
   background: var(--border-primary);
   touch-action: none;
   outline: none;
+  transition: background 0.12s;
+  z-index: 2;
 }
 
 .split-handle:hover,
 .split-handle:focus-visible {
-  background: var(--text-info);
+  background: var(--ring-primary);
 }
 
 .split-handle--row {
   cursor: col-resize;
-  width: 5px;
+  width: 1px;
 }
 
 .split-handle--column {
   cursor: row-resize;
-  height: 5px;
+  height: 1px;
 }
 
-/* Widen the grab area without widening the visible line. */
 .split-handle::after {
   content: '';
   position: absolute;
-  inset: -3px;
+  inset: -4px;
 }
 
-/* While dragging, the resize cursor must win everywhere — over the panes, the
-   buttons and the text. `body { cursor }` alone loses to every element that
-   sets its own, so the descendant rule is the one that actually works. */
 body.splitting,
 body.splitting * {
   cursor: col-resize !important;
@@ -1561,71 +1674,8 @@ body.splitting[data-split-axis='column'] * {
   cursor: row-resize !important;
 }
 
-/* Inline diff pane (wide / stacked). */
-.diff-pane {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.diff-pane__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-primary);
-  flex-shrink: 0;
-}
-
-.diff-placeholder {
-  padding: 16px 12px;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  text-align: center;
-}
-
 /* ---------------------------------------------------------------------------
-   Commit box (see components/CommitBox.tsx)
-
-   It is the page's footer: pinned to the bottom of the changes page so it is
-   always reachable, and a compact card rather than a pane, because the list —
-   not the commit a user writes once per turn — is what needs the height.
-   ------------------------------------------------------------------------- */
-
-.commit-card {
-  flex-shrink: 0;
-  border: 1px solid var(--border-primary);
-  border-top-color: var(--border-primary);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-/* The commit box is the page's footer: it stays under the list at every width,
-   separated by a rule rather than a gap so it reads as a bar, not a card
-   floating in the scroll area. */
-.changes-page > .commit-card {
-  margin: 0;
-  border-width: 1px 0 0;
-  border-radius: 0;
-  padding: 10px 12px 12px;
-}
-
-/* ---------------------------------------------------------------------------
-   Git 总览 (see src/ui/components/OverviewTab.tsx)
-
-   Three columns, IDE style: refs / history / the selected commit. The column
-   widths are fixed floors with the history taking the remainder, so a narrow
-   wide-mode panel keeps the commit subject readable instead of squeezing all
-   three proportionally into nothing.
+   Git 总览 (three-column IDE view)
    ------------------------------------------------------------------------- */
 
 .overview {
@@ -1636,16 +1686,12 @@ body.splitting[data-split-axis='column'] * {
   overflow: hidden;
 }
 
-/* Narrow panels keep the single-column drill-in: list first, then the commit
-   detail behind a back bar. Three columns in ~340px are unusable. */
 .overview--narrow {
   flex-direction: column;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-/* Stacked: refs + history share the top band, the commit detail spans the
-   width below. Three side-by-side columns in ~700px truncate every subject. */
 .overview--stacked {
   flex-direction: column;
   overflow: hidden;
@@ -1661,12 +1707,15 @@ body.splitting[data-split-axis='column'] * {
 }
 
 .overview--stacked .ref-column {
-  flex: 0 1 170px;
+  flex: 0 0 min(var(--refs-width), 34%);
 }
 
 .overview--stacked .overview__detail {
   flex: 1 1 45%;
-  border-left: none;
+}
+
+.overview--wide .overview__detail {
+  flex: 0 0 min(var(--detail-width), 36%);
 }
 
 .overview__detail {
@@ -1675,39 +1724,34 @@ body.splitting[data-split-axis='column'] * {
   min-width: 0;
   min-height: 0;
   flex: 1 1 0;
-  border-left: 1px solid var(--border-primary);
   overflow: hidden;
 }
 
 .overview--narrow .overview__detail {
-  border-left: none;
   border-top: 1px solid var(--border-primary);
   overflow: visible;
 }
 
 .overview__back {
   flex-shrink: 0;
-  padding: 6px 8px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
 }
 
-/* --- left column: branches & tags --------------------------------------- */
-
+/* Left column: branches & tags */
 .ref-column {
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  flex: 0 1 196px;
-  border-right: 1px solid var(--border-primary);
+  flex: 0 0 min(var(--refs-width), 26%);
   background: var(--bg-primary);
 }
 
 .overview--narrow .ref-column {
   flex: none;
   max-height: 40vh;
-  border-right: none;
   border-bottom: 1px solid var(--border-primary);
 }
 
@@ -1716,14 +1760,15 @@ body.splitting[data-split-axis='column'] * {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 8px 4px 10px;
+  min-height: 30px;
+  padding: 4px 8px 4px 10px;
   flex-shrink: 0;
 }
 
 .ref-column__title {
   font-size: 11px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--text-tertiary);
   letter-spacing: 0.02em;
 }
 
@@ -1746,20 +1791,21 @@ body.splitting[data-split-axis='column'] * {
   justify-content: space-between;
   gap: 6px;
   flex-shrink: 0;
-  padding: 6px 10px;
+  padding: 7px 10px;
   border: none;
   border-top: 1px solid var(--border-secondary);
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
   color: var(--text-secondary);
   font: inherit;
   font-size: 11.5px;
   cursor: pointer;
   text-align: left;
+  transition: background 0.1s, color 0.1s;
 }
 
 .ref-column__foot:hover {
   color: var(--text-primary);
-  background: var(--bg-tertiary);
+  background: var(--surface-hover);
 }
 
 .ref-group {
@@ -1787,7 +1833,7 @@ body.splitting[data-split-axis='column'] * {
 
 .ref-group__chev {
   flex: none;
-  width: 9px;
+  width: 10px;
   text-align: center;
 }
 
@@ -1809,26 +1855,25 @@ body.splitting[data-split-axis='column'] * {
   color: var(--text-tertiary);
 }
 
-/* Rows keep their left corners square so the selection bar sits flush with the
-   panel edge; only the trailing end is rounded. */
 .ref-row {
   display: flex;
   align-items: center;
   gap: 4px;
   min-width: 0;
-  padding: 3px 6px 3px 18px;
-  border-radius: 0 6px 6px 0;
+  min-height: 24px;
+  padding: 2px 6px 2px 18px;
   font-size: 12px;
   color: var(--text-primary);
 }
 
 .ref-row:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
 .ref-row--active,
 .ref-row--active:hover {
-  background: var(--bg-info);
+  background: var(--surface-active);
+  box-shadow: inset 2px 0 0 var(--text-info);
 }
 
 .ref-row--active .ref-row__name {
@@ -1865,8 +1910,6 @@ body.splitting[data-split-axis='column'] * {
   font-weight: 600;
 }
 
-/* The switch button only appears on hover: a pill on every row would turn the
-   list into a button grid. */
 .ref-row__action {
   flex: none;
   opacity: 0;
@@ -1898,51 +1941,54 @@ body.splitting[data-split-axis='column'] * {
   opacity: 0.85;
 }
 
+/* Crisp 3px ref tags instead of round pills */
 .ref-chip {
   flex: none;
   display: inline-flex;
   align-items: center;
   max-width: 9em;
   padding: 0 5px;
-  height: 15px;
-  border-radius: 999px;
+  height: 16px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-primary);
   font-size: 10px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: var(--bg-tertiary);
+  background: var(--bg-secondary);
   color: var(--text-secondary);
+  font-family: var(--font-mono);
 }
 
 .ref-chip--branch {
   background: var(--bg-info);
+  border-color: color-mix(in srgb, var(--text-info) 28%, transparent);
   color: var(--text-info);
 }
 
 .ref-chip--remote {
-  background: var(--bg-tertiary);
+  background: var(--bg-secondary);
   color: var(--text-secondary);
 }
 
 .ref-chip--tag {
   background: var(--bg-success);
+  border-color: color-mix(in srgb, var(--text-success) 28%, transparent);
   color: var(--text-success);
 }
 
-/* The checked-out branch wears the accent fill so it reads differently from
-   the row currently being *followed*, which is only highlighted. */
 .ref-chip--head {
-  background: var(--text-success);
-  color: var(--bg-primary);
-  border-radius: 4px;
+  background: var(--bg-success);
+  border-color: color-mix(in srgb, var(--text-success) 40%, transparent);
+  color: var(--text-success);
   font-size: 9.5px;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
 }
 
-/* --- middle column: history --------------------------------------------- */
-
+/* Middle column: history */
 .history-column {
   display: flex;
   flex-direction: column;
@@ -1953,55 +1999,85 @@ body.splitting[data-split-axis='column'] * {
 }
 
 .overview--narrow .history-column {
-  flex: none;
-  max-height: 55vh;
+  flex: 1 0 250px;
+  min-height: 250px;
 }
 
 .history-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border-bottom: 1px solid var(--border-secondary);
   min-width: 0;
 }
 
 .history-search {
-  flex: 1 1 80px;
+  flex: 1 1 96px;
   min-width: 60px;
-  height: 26px;
+  height: 24px;
   padding: 0 8px;
   border: 1px solid var(--border-primary);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-primary);
   color: var(--text-primary);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
   outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
 }
 
 .history-search:focus {
   border-color: var(--ring-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring-primary) 16%, transparent);
 }
 
+/* Custom-styled compact <select> (replaces raw browser dropdown chrome) */
 .history-select {
+  appearance: none;
+  -webkit-appearance: none;
   flex: none;
-  max-width: 110px;
-  height: 26px;
-  padding: 0 4px;
+  max-width: 120px;
+  height: 24px;
+  padding: 0 20px 0 7px;
   border: 1px solid var(--border-primary);
-  border-radius: 6px;
-  background: var(--bg-primary);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-primary);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23848d97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 5px center;
   color: var(--text-secondary);
   font: inherit;
   font-size: 11.5px;
   outline: none;
+  cursor: pointer;
+  transition: border-color 0.12s, color 0.12s, background-color 0.12s;
 }
 
-/* Scroll container for a virtualised list. The spacer carries the full height
-   and the rows are absolutely positioned inside it, so the scrollbar is honest
-   while only the visible slice is mounted. */
+.history-select:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--text-tertiary) 50%, var(--border-primary));
+  color: var(--text-primary);
+}
+
+.history-select:focus-visible {
+  border-color: var(--ring-primary);
+}
+
+.commit-header .history-select {
+  max-width: 148px;
+  height: 22px;
+  border-color: transparent;
+  background-color: transparent;
+  font-size: 11.5px;
+}
+
+.commit-header .history-select:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: transparent;
+}
+
 .history-scroll {
   position: relative;
   flex: 1;
@@ -2028,10 +2104,11 @@ body.splitting[data-split-axis='column'] * {
   display: flex;
   justify-content: center;
   padding: 8px;
+  font-size: 11px;
+  color: var(--text-tertiary);
 }
 
-/* One commit row. `height` here is the contract with `COMMIT_ROW_H` in
-   HistoryList.tsx: the virtual window maths assumes the two agree exactly. */
+/* One commit row. `height: 48px` matches `COMMIT_ROW_H` in HistoryList.tsx. */
 .commit-row {
   position: absolute;
   left: 0;
@@ -2039,8 +2116,8 @@ body.splitting[data-split-axis='column'] * {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding-right: 8px;
+  height: 48px;
+  padding-right: 10px;
   border: none;
   background: none;
   color: var(--text-primary);
@@ -2052,12 +2129,13 @@ body.splitting[data-split-axis='column'] * {
 }
 
 .commit-row:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
 .commit-row--active,
 .commit-row--active:hover {
-  background: var(--bg-info);
+  background: var(--surface-active);
+  box-shadow: inset 2px 0 0 var(--text-info);
 }
 
 .commit-row__graph {
@@ -2066,6 +2144,26 @@ body.splitting[data-split-axis='column'] * {
   align-items: center;
   justify-content: flex-start;
   align-self: stretch;
+  max-width: 30%;
+  overflow: hidden;
+}
+
+.commit-row__graph .commit-graph {
+  max-width: 100%;
+}
+
+.commit-row__content {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.commit-row__meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
 }
 
 .commit-row__refs {
@@ -2073,7 +2171,13 @@ body.splitting[data-split-axis='column'] * {
   align-items: center;
   gap: 3px;
   flex: none;
-  max-width: 45%;
+  max-width: 36%;
+  overflow: hidden;
+}
+
+.commit-row__refs .ref-chip {
+  min-width: 0;
+  text-overflow: ellipsis;
   overflow: hidden;
 }
 
@@ -2083,10 +2187,11 @@ body.splitting[data-split-axis='column'] * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 450;
 }
 
 .commit-row--active .commit-row__subject {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .commit-row__hash {
@@ -2098,6 +2203,7 @@ body.splitting[data-split-axis='column'] * {
 
 .commit-row__author {
   flex: none;
+  flex-shrink: 1;
   max-width: 90px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2108,15 +2214,15 @@ body.splitting[data-split-axis='column'] * {
 
 .commit-row__date {
   flex: none;
-  min-width: 56px;
+  margin-left: auto;
+  min-width: 52px;
   text-align: right;
   font-size: 11px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
-/* --- commit graph ------------------------------------------------------- */
-
+/* Commit graph */
 .commit-graph {
   display: block;
   flex: none;
@@ -2124,18 +2230,18 @@ body.splitting[data-split-axis='column'] * {
 
 .commit-graph__edge {
   fill: none;
-  stroke-width: 1.6;
+  stroke-width: 1.5;
   stroke-linecap: round;
 }
 
 .commit-graph__edge--boundary {
   stroke-dasharray: 2 2;
-  opacity: 0.7;
+  opacity: 0.65;
 }
 
 .commit-graph__dot {
   fill: var(--bg-primary);
-  stroke-width: 1.6;
+  stroke-width: 1.5;
 }
 
 .commit-graph__dot--merge {
@@ -2147,28 +2253,7 @@ body.splitting[data-split-axis='column'] * {
   fill: currentColor;
 }
 
-/* Lane palette. Six is enough for any real repository's first screen; the
-   layout wraps colours modulo this count. */
-:root {
-  --graph-1: #4c8dff;
-  --graph-2: #2ea043;
-  --graph-3: #d29922;
-  --graph-4: #bc4c00;
-  --graph-5: #a371f7;
-  --graph-6: #1fb8a6;
-}
-
-[data-theme='dark'] {
-  --graph-1: #58a6ff;
-  --graph-2: #3fb950;
-  --graph-3: #d29922;
-  --graph-4: #f0883e;
-  --graph-5: #bc8cff;
-  --graph-6: #39d2c0;
-}
-
-/* --- right column: the selected commit ---------------------------------- */
-
+/* Right column: selected commit detail */
 .commit-detail {
   display: flex;
   flex-direction: column;
@@ -2202,7 +2287,8 @@ body.splitting[data-split-axis='column'] * {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  min-height: 30px;
+  padding: 4px 10px;
   border-bottom: 1px solid var(--border-secondary);
   background: var(--bg-primary);
   font-size: 11px;
@@ -2217,13 +2303,13 @@ body.splitting[data-split-axis='column'] * {
 .commit-detail__add {
   color: var(--text-success);
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .commit-detail__del {
   color: var(--text-danger);
   font-family: var(--font-mono);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .commit-detail__note {
@@ -2259,8 +2345,16 @@ body.splitting[data-split-axis='column'] * {
 .commit-detail__subject {
   font-weight: 600;
   font-size: 12.5px;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
   word-break: break-word;
+}
+
+.commit-detail__actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
 }
 
 .commit-detail__meta {
@@ -2283,13 +2377,12 @@ body.splitting[data-split-axis='column'] * {
   line-height: 1.55;
 }
 
-/* File tree rows inside the commit detail. */
 .file-tree-row {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding-right: 8px;
+  padding-right: 10px;
   height: 24px;
   border: none;
   background: none;
@@ -2302,24 +2395,23 @@ body.splitting[data-split-axis='column'] * {
 }
 
 .file-tree-row:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
 .file-tree-row--dir {
   color: var(--text-secondary);
-  font-weight: 600;
+  font-weight: 500;
   font-size: 11.5px;
 }
 
-/* A file row is the leaf: no chevron slot, so the status letter takes its
-   place at the same inset and the names line up down the tree. */
 .file-tree-row--file {
   font-size: 12px;
 }
 
 .file-tree-row--active,
 .file-tree-row--active:hover {
-  background: var(--bg-info);
+  background: var(--surface-active);
+  box-shadow: inset 2px 0 0 var(--text-info);
 }
 
 .file-tree-row__chev {
@@ -2345,15 +2437,13 @@ body.splitting[data-split-axis='column'] * {
   font-variant-numeric: tabular-nums;
 }
 
-/* Status letter in front of a changed file. Colour carries the kind and the
-   letter carries it again for anyone who cannot rely on colour. */
 .commit-status {
   flex: none;
   width: 12px;
   text-align: center;
   font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .commit-status--added {
@@ -2376,7 +2466,28 @@ body.splitting[data-split-axis='column'] * {
   color: var(--text-danger);
 }
 
-/* --- overlays (stash shelf) --------------------------------------------- */
+/* ---------------------------------------------------------------------------
+   Modals, Overlays & Popover menus
+   ------------------------------------------------------------------------- */
+
+dialog.overlay,
+dialog.diff-overlay {
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  color: inherit;
+}
+
+dialog.diff-overlay {
+  padding: 0 0 var(--host-composer-clearance);
+}
+
+dialog::backdrop {
+  background: transparent;
+}
 
 .overlay {
   position: fixed;
@@ -2386,27 +2497,30 @@ body.splitting[data-split-axis='column'] * {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.38);
+  background: rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(2px);
 }
 
 .overlay__panel {
   display: flex;
-  /* The stash shelf is a narrow list, not a reading surface: 560px would leave
-     the message column mostly empty. */
-  max-width: 480px;
   flex-direction: column;
   width: 100%;
+  max-width: 480px;
   max-height: 80vh;
   min-height: 0;
   background: var(--bg-primary);
   border: 1px solid var(--border-primary);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
 }
 
 .overlay__panel--stash {
   max-width: 480px;
+}
+
+.overlay__panel--confirm {
+  max-width: 450px;
 }
 
 .overlay__header {
@@ -2415,19 +2529,25 @@ body.splitting[data-split-axis='column'] * {
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
-  padding: 8px 12px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-primary);
+  padding: 9px 14px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-secondary);
+}
+
+.overlay__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .overlay__form {
   flex-shrink: 0;
-  padding: 8px 12px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--border-secondary);
 }
 
 .overlay__empty {
-  padding: 16px 12px;
+  padding: 20px 14px;
   text-align: center;
   font-size: 12px;
   color: var(--text-tertiary);
@@ -2439,41 +2559,6 @@ body.splitting[data-split-axis='column'] * {
   overscroll-behavior: contain;
 }
 
-/* ---------------------------------------------------------------------------
-   History actions (revert / reset / tag), see components/HistoryActions.tsx
-
-   All three are confirm-gated. The dialogs state what will happen in plain
-   words rather than restating the button's label, because the destructive part
-   of a reset is never obvious from the word "reset".
-   ------------------------------------------------------------------------- */
-
-/* The action bar sits between the commit subject and its metadata: it acts on
-   the commit, so it belongs with the subject, not buried under the file tree. */
-.commit-detail__actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-  margin-bottom: 8px;
-}
-
-.btn-danger-solid {
-  background: var(--text-danger);
-  border-color: var(--text-danger);
-  color: #ffffff;
-}
-
-.btn-danger-solid:hover:not(:disabled) {
-  opacity: 0.92;
-  background: var(--text-danger);
-}
-
-/* Confirmation dialogs are narrower than the stash shelf: a single decision
-   with a couple of sentences, not a browsable list. */
-.overlay__panel--confirm {
-  max-width: 460px;
-}
-
 .overlay__body {
   display: flex;
   flex-direction: column;
@@ -2481,12 +2566,12 @@ body.splitting[data-split-axis='column'] * {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 12px 14px;
+  padding: 14px;
 }
 
 .overlay__lede {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.6;
   color: var(--text-secondary);
 }
@@ -2495,20 +2580,18 @@ body.splitting[data-split-axis='column'] * {
   color: var(--text-primary);
 }
 
-/* The commit being acted on, quoted so the dialog is self-contained: the user
-   should not have to remember which row they clicked behind a scrim. */
 .confirm-card {
   display: flex;
   flex-direction: column;
   gap: 3px;
   padding: 8px 10px;
   border: 1px solid var(--border-secondary);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-secondary);
 }
 
 .confirm-card__subject {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
   word-break: break-word;
@@ -2536,9 +2619,9 @@ body.splitting[data-split-axis='column'] * {
 }
 
 .overlay__error {
-  padding: 7px 9px;
-  border: 1px solid var(--text-danger);
-  border-radius: 6px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--text-danger) 40%, transparent);
+  border-radius: var(--radius-sm);
   background: var(--bg-danger);
   color: var(--text-danger);
   font-size: 11.5px;
@@ -2546,15 +2629,13 @@ body.splitting[data-split-axis='column'] * {
   word-break: break-word;
 }
 
-/* The loss list for a hard reset. It is the one thing that must be readable
-   before the confirm button is reachable, so it gets its own danger frame. */
 .overlay__danger {
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 9px 10px;
-  border: 1px solid var(--text-danger);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--text-danger) 35%, transparent);
+  border-radius: var(--radius-md);
   background: var(--bg-danger);
 }
 
@@ -2599,13 +2680,10 @@ body.splitting[data-split-axis='column'] * {
   background: var(--bg-secondary);
 }
 
-/* Reset mode picker: three stacked choices, each stating its own consequence.
-   A single "reset" button would hide the difference between keeping and
-   destroying uncommitted work. */
 .reset-modes {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
 
 .reset-mode {
@@ -2614,21 +2692,22 @@ body.splitting[data-split-axis='column'] * {
   gap: 8px;
   padding: 7px 10px;
   border: 1px solid var(--border-primary);
-  border-radius: 6px;
+  border-radius: var(--radius-md);
   background: var(--bg-primary);
   color: var(--text-primary);
   font: inherit;
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+  transition: background 0.1s, border-color 0.1s;
 }
 
 .reset-mode:hover {
-  background: var(--bg-secondary);
+  background: var(--surface-hover);
 }
 
 .reset-mode--active {
-  border-color: var(--text-info);
+  border-color: var(--ring-primary);
   background: var(--bg-info);
 }
 
@@ -2639,9 +2718,8 @@ body.splitting[data-split-axis='column'] * {
 
 .reset-mode__label {
   flex: none;
-  min-width: 46px;
+  min-width: 52px;
   font-weight: 600;
-  font-family: var(--font-mono);
   font-size: 11.5px;
 }
 
@@ -2656,42 +2734,55 @@ body.splitting[data-split-axis='column'] * {
   color: var(--text-secondary);
 }
 
-/* ---------------------------------------------------------------------------
-   Icons (see components/Icon.tsx)
+/* Top-layer popover action menu */
+.action-menu {
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
 
-   16px line icons drawn inline: the panel is a single self-contained HTML file
-   with no icon font, and the host injects none. `currentColor` is what makes
-   them work on both a normal and a primary-filled button without a second set.
+.action-menu:popover-open {
+  display: grid;
+  gap: 2px;
+}
+
+.action-menu .btn {
+  justify-content: flex-start;
+  border-color: transparent;
+  height: 26px;
+  padding: 0 8px;
+}
+
+/* ---------------------------------------------------------------------------
+   Icons
    ------------------------------------------------------------------------- */
 
 .icon {
   display: inline-block;
   flex: none;
-  width: 16px;
-  height: 16px;
-  /* Baseline-aligning an inline SVG needs the same vertical nudge a glyph does;
-     without it the icon sits ~1px below the text's optical centre. */
-  vertical-align: -3px;
+  width: 15px;
+  height: 15px;
+  vertical-align: -2.5px;
   color: inherit;
   pointer-events: none;
 }
 
-/* Inside a button: slightly smaller so a 12px label is not dwarfed. */
 .icon--button {
-  width: 14px;
-  height: 14px;
-  vertical-align: -2.5px;
+  width: 13.5px;
+  height: 13.5px;
+  vertical-align: -2px;
 }
 
-/* Inline with running text (a pill, a title): match the text's cap height. */
 .icon--inline {
   width: 13px;
   height: 13px;
   vertical-align: -2px;
 }
 
-/* A refresh in flight: the icon turns, so a silent no-change result still
-   reads as an action that ran. */
 .icon--spin {
   animation: icon-spin 0.9s linear infinite;
 }
@@ -2705,12 +2796,10 @@ body.splitting[data-split-axis='column'] * {
   }
 }
 
-/* Icons used as a button's only content (stage / unstage / discard) read as a
-   control, so they get a comfortably sized hit target rather than a 16px dot. */
 .btn > .icon:only-child {
-  width: 15px;
-  height: 15px;
-  vertical-align: -3px;
+  width: 14px;
+  height: 14px;
+  vertical-align: -2.5px;
 }
 
 .ref-glyph .icon {
@@ -2719,7 +2808,6 @@ body.splitting[data-split-axis='column'] * {
   vertical-align: -2px;
 }
 
-/* The ref-kind tints now apply to the stroke, which is the icon's only colour. */
 .ref-glyph--branch .icon {
   color: var(--text-warning);
 }
@@ -2733,19 +2821,55 @@ body.splitting[data-split-axis='column'] * {
   opacity: 0.85;
 }
 
-/* Dialog titles carry an icon; keep it on the text's baseline. */
-.overlay__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+:focus-visible {
+  outline: 1.5px solid var(--ring-primary);
+  outline-offset: -1.5px;
 }
 
-/* The "simplified" caveat is a flag, not a footnote: it tells the reader the
-   line counts beside it are a floor, so it keeps a dotted underline to mark it
-   as the thing to hover. */
-.stats-chip__note--partial {
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--bg-tertiary);
-  line-height: 20px;
+/* ---------------------------------------------------------------------------
+   Responsive compactness
+   ------------------------------------------------------------------------- */
+
+@container (max-width: 425px) {
+  .stats-bar__meta {
+    display: none;
+  }
+  .stats-bar {
+    padding: 5px 10px;
+  }
+  .stats-bar__chips {
+    gap: 6px;
+  }
+  .commit-actions .btn-commit-primary {
+    flex-basis: 100%;
+  }
+  .commit-actions {
+    gap: 4px;
+  }
+  .commit-card {
+    padding: 8px 10px;
+  }
+  .change-row__main:not(:hover):not(:focus-within) .change-row__actions {
+    display: none;
+  }
+}
+
+@media (max-height: 570px) {
+  .stats-bar__meta {
+    display: none;
+  }
+  .commit-card {
+    padding: 6px 10px;
+    gap: 4px;
+  }
+  .commit-card .commit-textarea {
+    min-height: 40px;
+    height: 44px;
+  }
+  .stats-bar {
+    padding: 4px 10px;
+  }
+  .header {
+    padding: 5px 10px;
+  }
 }

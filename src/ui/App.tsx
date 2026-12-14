@@ -38,7 +38,8 @@ import {
 } from './changes-tree';
 import {
   EMPTY_HISTORY_FILTER,
-  HISTORY_PAGE_MAX,
+  filterHistory,
+  isHistoryFiltered,
   HISTORY_PAGE_SIZE,
   refKeyOf,
   type HistoryFilter,
@@ -86,6 +87,10 @@ function extractTextFromResult(result: CallToolResult): string {
   return firstText && 'text' in firstText ? firstText.text : '';
 }
 
+function scopeKey(paths: string[], staged: boolean) {
+  return JSON.stringify([staged, [...paths].sort()]);
+}
+
 export default function App() {
   const appRef = useRef<McpApp | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -93,8 +98,6 @@ export default function App() {
   const lastDraftTimestampRef = useRef<string | null>(null);
   const dirtyMessageRef = useRef(false);
   const lastRepoRootRef = useRef<string | null>(null);
-  const lastAutoRefreshAtRef = useRef<number>(0);
-  const autoCommittingRef = useRef(false);
   const aiJobIdRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
@@ -125,9 +128,15 @@ export default function App() {
   });
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
-  const [refreshingList, setRefreshingList] = useState(false);
+  const [scope, setScope] = useState<'selected' | 'staged' | null>(null);
+  const [draftScope, setDraftScope] = useState<string | null>(null);
+  const refreshSeq = useRef(0);
+  const resetSeq = useRef(0);
+  const workDiffSeq = useRef(0);
+  const branchRef = useRef<string | undefined>(undefined);
+  const [repoRevision, setRepoRevision] = useState(0);
   /** Paths awaiting confirmation before a bulk worktree discard. */
-  const [discardPrompt, setDiscardPrompt] = useState<string[] | null>(null);
+  const [discardPrompt, setDiscardPrompt] = useState<{ repo: string; paths: string[] } | null>(null);
 
   // Overview tab: the followed ref, the selected commit, and that commit's
   // file list. Kept here (not in the component) because the diff pane and the
@@ -138,7 +147,7 @@ export default function App() {
   const [followedRef, setFollowedRef] = useState<RefRow | null>(null);
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>(EMPTY_HISTORY_FILTER);
   const [overviewEntries, setOverviewEntries] = useState<CommitLogEntry[]>([]);
-  const [historyLimit, setHistoryLimit] = useState(HISTORY_PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [commitSummary, setCommitSummary] = useState<CommitSummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
@@ -149,9 +158,7 @@ export default function App() {
   const [actionDialog, setActionDialog] = useState<'revert' | 'reset' | 'tag' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [resetPreview, setResetPreview] = useState<{ files: string[]; untracked: string[] } | null>(
-    null,
-  );
+  const [resetPreview, setResetPreview] = useState<{ files: string[]; collisions: string[] } | null>(null);
   const [resetPreviewLoading, setResetPreviewLoading] = useState(false);
   // Generation tokens: a slow response for a ref or commit the user already
   // moved away from must not overwrite the newer one.
@@ -166,12 +173,8 @@ export default function App() {
   const [fullscreen, setFullscreen] = useState(false);
   const layout = usePanelLayout(rootEl);
   const mode = modeOf(layout);
+  const overviewMode = layout.width >= 960 ? 'wide' : layout.width > 620 ? 'stacked' : 'narrow';
   const split = useSplit();
-
-  const updateAutoCommitting = useCallback((next: boolean) => {
-    autoCommittingRef.current = next;
-    setAutoCommitting(next);
-  }, []);
 
   const showToast = useCallback((type: ToastState['type'], text: string) => {
     setToast({ type, text });
@@ -183,16 +186,57 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  const closeDiff = useCallback(() => {
+    workDiffSeq.current++;
+    commitDiffSeqRef.current++;
+    setDiffDrawer(null);
+  }, []);
+
+  const cancelGeneration = useCallback(() => {
+    aiJobIdRef.current++;
+    if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
+    pollTimerRef.current = null;
+    setAiGenerating(false);
+    setAutoCommitting(false);
+  }, []);
+
   const applyPanelPayload = useCallback(
     (next: PanelData, opts: { forceDraftSync?: boolean } = {}) => {
       const nextRoot = next.repo?.repoRoot ?? null;
       const repoChanged = nextRoot !== lastRepoRootRef.current;
+      const branchChanged = branchRef.current !== next.repo?.branch;
+      branchRef.current = next.repo?.branch;
+      refreshSeq.current++;
+      setRepoRevision((n) => n + 1);
+      if (repoChanged || branchChanged) {
+        cancelGeneration();
+        closeDiff();
+        setDiscardPrompt(null);
+        setStashOpen(false);
+        setActionDialog(null);
+        setResetPreview(null);
+        resetSeq.current++;
+        historySeqRef.current++;
+        summarySeqRef.current++;
+        setFollowedRef(null);
+        setOverviewEntries([]);
+        setSelectedRef(null);
+        setCommitSummary(null);
+        setHistoryFilter(EMPTY_HISTORY_FILTER);
+        setHasMore(false);
+        setScope(null);
+        setCollapsedGroups(new Set());
+        setCollapsedDirs(new Set());
+        setToast(null);
+      }
       if (repoChanged) {
+        if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
         lastRepoRootRef.current = nextRoot;
         lastDraftTimestampRef.current = null;
         dirtyMessageRef.current = false;
         setCommitMessage(next.draft?.message ?? '');
         setFocusedSessionId(undefined);
+        setDraftScope(null);
       }
 
       setPanelData(next);
@@ -201,43 +245,36 @@ export default function App() {
       }
 
       const liveSet = new Set((next.repo?.files ?? []).map((f) => f.path));
-      setSelectedFiles((prev) => {
-        const kept = repoChanged
-          ? new Set<string>()
-          : new Set(Array.from(prev).filter((p) => liveSet.has(p)));
-        if (kept.size > 0) return kept;
-
-        const currentGroup = next.sessions.find((s) => s.isCurrent);
-        if (currentGroup && currentGroup.files.length > 0) {
-          setFocusedSessionId(currentGroup.conversationId);
-          return new Set(currentGroup.files.map((f) => f.path));
+      if (repoChanged) {
+        const initial =
+          next.sessions.find((s) => s.isCurrent) ?? (next.sessions.length === 1 ? next.sessions[0] : undefined);
+        const draft = next.draft;
+        setFocusedSessionId(initial?.isUnassigned ? undefined : initial?.conversationId);
+        const picked =
+          draft?.files?.length && !draft.stagedOnly ? draft.files : (initial?.files.map((f) => f.path) ?? []);
+        setSelectedFiles(new Set(picked.filter((path) => liveSet.has(path))));
+        if (draft?.files?.length) {
+          setScope(draft.stagedOnly ? 'staged' : 'selected');
+          setDraftScope(scopeKey(draft.files, !!draft.stagedOnly));
         }
+      } else {
+        setSelectedFiles((prev) => new Set([...prev].filter((path) => liveSet.has(path))));
+      }
 
-        if (next.sessions.length === 1) {
-          const only = next.sessions[0];
-          setFocusedSessionId(only.isUnassigned ? undefined : only.conversationId);
-          return new Set(only.files.map((f) => f.path));
-        }
-
-        return new Set();
-      });
-
-      if (next.draft && next.draft.message) {
+      if (next.draft?.message) {
         const isNewDraft = next.draft.updatedAt !== lastDraftTimestampRef.current;
         const isAiUpdate = next.draft.source === 'ai' && isNewDraft;
         if (repoChanged || opts.forceDraftSync || isAiUpdate || (!dirtyMessageRef.current && isNewDraft)) {
           lastDraftTimestampRef.current = next.draft.updatedAt;
           setCommitMessage(next.draft.message);
+          setDraftScope(next.draft.files?.length ? scopeKey(next.draft.files, !!next.draft.stagedOnly) : null);
           dirtyMessageRef.current = false;
-          if (next.draft.source === 'ai' && !autoCommittingRef.current) {
-            setAiGenerating(false);
-          }
         }
       } else if (repoChanged) {
         setCommitMessage('');
       }
     },
-    [],
+    [cancelGeneration, closeDiff],
   );
 
   const applyPanelPayloadRef = useRef(applyPanelPayload);
@@ -256,7 +293,10 @@ export default function App() {
       }
     };
 
+    let cancelled = false;
+    const openingSeq = refreshSeq.current;
     app.ontoolresult = (result) => {
+      if (cancelled || openingSeq !== refreshSeq.current) return;
       if (result.isError) {
         showToastRef.current('error', extractTextFromResult(result) || '工具调用失败');
         return;
@@ -275,7 +315,7 @@ export default function App() {
       }
       setBusy(false);
       setAiGenerating(false);
-      updateAutoCommitting(false);
+      setAutoCommitting(false);
     };
 
     const applyHostContext = (ctx: McpUiHostContext) => {
@@ -284,8 +324,6 @@ export default function App() {
       if (ctx.displayMode) setFullscreen(ctx.displayMode === 'fullscreen');
     };
     app.onhostcontextchanged = applyHostContext;
-
-    let cancelled = false;
 
     void (async () => {
       try {
@@ -299,11 +337,12 @@ export default function App() {
         setCanSendMessage(Boolean(caps?.message));
         setConnected(true);
 
+        const seq = ++refreshSeq.current;
         const initial = await app.callServerTool({
           name: 'app_refresh_state',
           arguments: {},
         });
-        if (!cancelled && !initial.isError && initial.structuredContent) {
+        if (!cancelled && seq === refreshSeq.current && !initial.isError && initial.structuredContent) {
           applyPanelPayloadRef.current(initial.structuredContent as unknown as PanelData);
         }
       } catch (err) {
@@ -316,24 +355,20 @@ export default function App() {
     return () => {
       cancelled = true;
       aiJobIdRef.current += 1;
-      autoCommittingRef.current = false;
       if (pollTimerRef.current !== null) window.clearInterval(pollTimerRef.current);
       if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
     };
   }, []);
 
-  const callTool = useCallback(
-    async (name: string, args: Record<string, unknown> = {}) => {
-      const app = appRef.current;
-      if (!app) throw new Error('尚未连接到宿主');
-      const result = await app.callServerTool({ name, arguments: args });
-      if (result.isError) {
-        throw new Error(extractTextFromResult(result) || `${name} 执行失败`);
-      }
-      return result;
-    },
-    [],
-  );
+  const callTool = useCallback(async (name: string, args: Record<string, unknown> = {}) => {
+    const app = appRef.current;
+    if (!app) throw new Error('尚未连接到宿主');
+    const result = await app.callServerTool({ name, arguments: args });
+    if (result.isError) {
+      throw new Error(extractTextFromResult(result) || `${name} 执行失败`);
+    }
+    return result;
+  }, []);
 
   const currentRepoRoot = panelData?.repo?.repoRoot;
 
@@ -347,11 +382,12 @@ export default function App() {
    */
   const refreshState = useCallback(
     async (opts: { silent?: boolean; forceDraftSync?: boolean } = {}) => {
+      const seq = ++refreshSeq.current;
       if (!opts.silent) setBusy(true);
       try {
         const result = await callTool('app_refresh_state', {});
         const sc = result.structuredContent as unknown as PanelData | undefined;
-        if (sc) applyPanelPayload(sc, { forceDraftSync: opts.forceDraftSync });
+        if (sc && seq === refreshSeq.current) applyPanelPayload(sc, { forceDraftSync: opts.forceDraftSync });
       } catch (err) {
         if (!opts.silent) {
           showToast('error', err instanceof Error ? err.message : String(err));
@@ -363,31 +399,53 @@ export default function App() {
     [applyPanelPayload, callTool, showToast],
   );
 
-  // Auto-detect project switches when panel regains focus or becomes visible.
+  // Antigravity reuses the visible pane across conversations without focusing
+  // its iframe. Check only the request identity until a switch is detected.
   useEffect(() => {
-    if (!connected) return;
-    const maybeAutoRefresh = () => {
-      if (busy || aiGenerating) return;
-      if (document.visibilityState === 'hidden') return;
-      const now = Date.now();
-      if (now - lastAutoRefreshAtRef.current < 1500) return;
-      lastAutoRefreshAtRef.current = now;
-      void refreshState({ silent: true });
+    if (!connected || busy || actionBusy) return;
+    let cancelled = false;
+    let checking = false;
+    const checkContext = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      const seq = refreshSeq.current;
+      try {
+        const result = await callTool('app_refresh_state', { contextOnly: true });
+        const id = result.structuredContent?.activeConversationId;
+        if (!cancelled && seq === refreshSeq.current && id !== undefined && id !== panelData?.activeConversationId) {
+          await refreshState({ silent: true });
+        }
+      } catch {
+        // The host can disconnect while replacing the pane.
+      } finally {
+        checking = false;
+      }
     };
-
-    window.addEventListener('focus', maybeAutoRefresh);
-    document.addEventListener('visibilitychange', maybeAutoRefresh);
+    let timer: number | undefined;
+    const onVisible = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) timer = window.setTimeout(() => void refreshState({ silent: true }), 80);
+    };
+    const poll = window.setInterval(checkContext, 1200);
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
     return () => {
-      window.removeEventListener('focus', maybeAutoRefresh);
-      document.removeEventListener('visibilitychange', maybeAutoRefresh);
+      cancelled = true;
+      window.clearInterval(poll);
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [aiGenerating, busy, connected, refreshState]);
+  }, [actionBusy, busy, callTool, connected, panelData?.activeConversationId, refreshState]);
 
   const runPanelMutation = useCallback(
     async (fn: () => Promise<{ successMsg?: string; nextPanel?: PanelData }>) => {
+      refreshSeq.current++;
+      const origin = lastRepoRootRef.current;
       setBusy(true);
       try {
         const { successMsg, nextPanel } = await fn();
+        if (origin !== lastRepoRootRef.current) return;
         if (nextPanel) applyPanelPayload(nextPanel);
         if (successMsg) showToast('success', successMsg);
       } catch (err) {
@@ -401,6 +459,7 @@ export default function App() {
 
   const handleChangeMessage = (val: string) => {
     setCommitMessage(val);
+    setDraftScope(val.trim() && commitPaths.length ? scopeKey(commitPaths, stagedOnly) : null);
     dirtyMessageRef.current = true;
     if (!currentRepoRoot) return;
     if (draftSaveTimerRef.current !== null) {
@@ -412,8 +471,9 @@ export default function App() {
       void callTool('app_save_draft', {
         repoPath: currentRepoRoot,
         message: val,
-        ...(focusedSessionId ? { sessionId: focusedSessionId } : {}),
-        files: Array.from(selectedFiles),
+        sessionId: commitSessionId,
+        files: commitPaths,
+        stagedOnly,
       })
         .then((res) => {
           const sc = res.structuredContent as { updatedAt?: string | null } | undefined;
@@ -549,7 +609,8 @@ export default function App() {
         commitRuleSource,
         ...(customCommitRules === undefined ? {} : { customCommitRules }),
       });
-      const saved = result.structuredContent as { prefs?: UserPrefs; commitRules?: CommitRuleInfo | null } | undefined;
+      const saved = result.structuredContent as
+        { prefs?: UserPrefs; commitRules?: CommitRuleInfo | null } | undefined;
       if (!saved?.prefs) throw new Error('宿主未返回保存后的设置');
       const { prefs, commitRules } = saved;
       setPanelData((prev) => {
@@ -557,9 +618,8 @@ export default function App() {
         return {
           ...prev,
           prefs,
-          commitRules: prev.repo?.repoRoot === currentRepoRoot && commitRules !== undefined
-            ? commitRules
-            : prev.commitRules,
+          commitRules:
+            prev.repo?.repoRoot === currentRepoRoot && commitRules !== undefined ? commitRules : prev.commitRules,
         };
       });
       showToast('success', '已保存提交规则设置');
@@ -568,57 +628,26 @@ export default function App() {
     }
   };
 
-  const handleDiscardFile = (filePath: string) => {
-    if (!currentRepoRoot) return;
-    void runPanelMutation(async () => {
-      // Worktree side only: a staged snapshot is a separate decision the user
-      // makes by unstaging, and `git checkout HEAD -- <path>` would drop both.
-      const res = await callTool('app_discard_files', {
-        repoPath: currentRepoRoot,
-        files: [filePath],
-        side: 'worktree',
-      });
-      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-      return {
-        successMsg: `已放弃 ${filePath} 的工作区改动（暂存区快照保留）`,
-        nextPanel: sc?.panelData,
-      };
-    });
-  };
-
-  const handleReassignFile = (filePath: string, targetSessionId: string | null) => {
-    if (!currentRepoRoot) return;
-    void runPanelMutation(async () => {
-      const res = await callTool('app_reassign_files', {
-        repoPath: currentRepoRoot,
-        files: [filePath],
-        targetSessionId,
-      });
-      const sc = res.structuredContent as { panelData?: PanelData } | undefined;
-      return {
-        successMsg: '已更新文件会话归属',
-        nextPanel: sc?.panelData,
-      };
-    });
-  };
-
   const handleFastDraft = async (overrideSessionId?: string, overrideFiles?: string[]) => {
     if (!currentRepoRoot) return;
     setBusy(true);
     try {
-      const targetFiles =
-        overrideFiles ?? (selectedFiles.size > 0 ? Array.from(selectedFiles) : undefined);
+      const targetFiles = overrideFiles ?? commitPaths;
+      const onlyIndex = !overrideFiles && stagedOnly;
+      if (!targetFiles.length) return;
+      if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
       const res = await callTool('app_generate_fast_draft', {
         repoPath: currentRepoRoot,
-        ...(overrideSessionId ?? focusedSessionId
-          ? { sessionId: overrideSessionId ?? focusedSessionId }
-          : {}),
-        ...(targetFiles && targetFiles.length > 0 ? { files: targetFiles } : {}),
+        sessionId: overrideFiles ? overrideSessionId : commitSessionId,
+        files: targetFiles,
+        stagedOnly: onlyIndex,
       });
+      if (currentRepoRoot !== lastRepoRootRef.current) return;
       const sc = res.structuredContent as { draft?: CommitDraft } | undefined;
       if (sc?.draft?.message) {
         lastDraftTimestampRef.current = sc.draft.updatedAt;
         setCommitMessage(sc.draft.message);
+        setDraftScope(scopeKey(targetFiles, onlyIndex));
         dirtyMessageRef.current = false;
         showToast('success', '已按提交规则生成快速草稿');
       }
@@ -632,25 +661,28 @@ export default function App() {
   const performCommit = useCallback(
     async (
       messageText: string,
-      opts: { files?: string[]; sessionId?: string; amend?: boolean } = {},
+      opts: { files?: string[]; expectedStaged?: string[]; sessionId?: string; amend?: boolean } = {},
     ) => {
       const trimmed = messageText.trim();
       if (!currentRepoRoot || !trimmed) return;
+      if (currentRepoRoot !== lastRepoRootRef.current) return;
+      if (draftSaveTimerRef.current !== null) window.clearTimeout(draftSaveTimerRef.current);
       await runPanelMutation(async () => {
         const res = await callTool('git_commit', {
           repoPath: currentRepoRoot,
           message: trimmed,
+          expectedStaged: opts.expectedStaged,
           ...(opts.files && opts.files.length > 0 ? { files: opts.files } : {}),
-          ...(opts.files && opts.files.length > 0 && opts.sessionId
-            ? { sessionId: opts.sessionId }
-            : {}),
+          ...(opts.files && opts.files.length > 0 && opts.sessionId ? { sessionId: opts.sessionId } : {}),
           ...(opts.amend ? { amend: true } : {}),
           includeSessionTrailer: panelData?.prefs.includeSessionTrailer ?? true,
         });
         const sc = res.structuredContent as
-          | { commit?: { shortHash: string; subject: string }; panelData?: PanelData }
-          | undefined;
+          { commit?: { shortHash: string; subject: string }; panelData?: PanelData } | undefined;
+        if (currentRepoRoot !== lastRepoRootRef.current) return {};
         setCommitMessage('');
+        setScope(null);
+        setDraftScope(null);
         dirtyMessageRef.current = false;
         setSelectedFiles(new Set());
         lastDraftTimestampRef.current = null;
@@ -667,27 +699,19 @@ export default function App() {
     [callTool, currentRepoRoot, panelData?.prefs.includeSessionTrailer, runPanelMutation],
   );
 
-  const handleAiGenerate = async (opts?: {
-    autoCommit?: boolean;
-    filesOverride?: string[];
-    sessionIdOverride?: string;
-    commitOnlyStaged?: boolean;
-  }) => {
+  const handleAiGenerate = async (autoCommit = false) => {
     const app = appRef.current;
-    if (!app || !currentRepoRoot) return;
+    if (!app || !currentRepoRoot || !commitPaths.length) return;
 
     const jobId = ++aiJobIdRef.current;
-    const autoCommit = Boolean(opts?.autoCommit);
-    const contextFiles = opts?.filesOverride ?? Array.from(selectedFiles);
-    const targetSessionId =
-      opts && 'sessionIdOverride' in opts ? opts.sessionIdOverride : focusedSessionId;
-    const commitFiles = opts?.commitOnlyStaged
-      ? undefined
-      : contextFiles.length > 0
-        ? contextFiles
-        : undefined;
-    const commitSessionId = commitFiles ? targetSessionId : undefined;
-
+    const requestId = Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) =>
+      n.toString(16).padStart(8, '0'),
+    ).join('');
+    const contextFiles = commitPaths;
+    const targetSessionId = commitSessionId;
+    const commitArgs = stagedOnly
+      ? { expectedStaged: contextFiles }
+      : { files: contextFiles, sessionId: targetSessionId };
     if (draftSaveTimerRef.current !== null) {
       window.clearTimeout(draftSaveTimerRef.current);
       draftSaveTimerRef.current = null;
@@ -698,19 +722,27 @@ export default function App() {
     }
 
     setAiGenerating(true);
-    updateAutoCommitting(autoCommit);
-    const prevUpdatedAt = panelData?.draft?.updatedAt ?? lastDraftTimestampRef.current ?? null;
+    setAutoCommitting(autoCommit);
+    const saveResult = (message: string) => {
+      void callTool('app_save_draft', {
+        repoPath: currentRepoRoot,
+        message,
+        files: contextFiles,
+        sessionId: targetSessionId,
+        stagedOnly,
+      }).catch(() => showToast('error', '已生成草稿，但未能保存到本地'));
+    };
 
     try {
       // 1. Conversation-bound views: send directly to the current conversation (never open a new session),
       //    instructing it to delegate to the fastest flash_lite subagent.
       if (canSendMessage) {
-        const scopeHint =
-          contextFiles.length > 0
-            ? `目标文件：${contextFiles.join(', ')}`
-            : targetSessionId
-              ? `目标会话 ID：${targetSessionId}`
-              : '目标范围：当前会话或暂存区更改';
+        const scopeHint = JSON.stringify({
+          repoPath: currentRepoRoot,
+          files: contextFiles,
+          stagedOnly,
+          sessionId: targetSessionId,
+        });
 
         const sendRes = await app.sendMessage({
           role: 'user',
@@ -720,7 +752,7 @@ export default function App() {
               text:
                 `请为仓库 ${currentRepoRoot} 生成符合当前提交规则的 commit message 草稿（${scopeHint}）。\n` +
                 `请优先使用最快的模型 \`flash_lite\` 完成此轻量任务：先通过 \`define_subagent\`（Name: "agy-git-commit-drafter"，EnableMCPTools: true，EnableWriteTools: false）创建子代理并调用 \`invoke_subagent\`（Model: "flash_lite"）执行（若当前环境不支持 subagent 则直接轻量执行）。\n` +
-                `执行步骤：调用 agy-git 的 \`git_commit_context\` 获取设置中选定的提交规则与完整 diff。按返回的规则生成后调用 \`set_commit_draft\` 填入草稿区（不要直接执行 \`git_commit\`）。`,
+                `执行步骤：使用上述 JSON 参数调用 agy-git 的 \`git_commit_context\` 获取提交规则与 diff。按规则生成后，原样保留上述参数并添加 message 和 requestId="${requestId}" 调用 \`set_commit_draft\` 填入草稿区（不要直接执行 \`git_commit\`）。`,
             },
           ],
         });
@@ -739,56 +771,59 @@ export default function App() {
         );
 
         let ticks = 0;
+        let polling = false;
         pollTimerRef.current = window.setInterval(() => {
-          if (aiJobIdRef.current !== jobId) {
-            if (pollTimerRef.current !== null) {
-              window.clearInterval(pollTimerRef.current);
-              pollTimerRef.current = null;
-            }
-            return;
-          }
+          if (aiJobIdRef.current !== jobId || polling) return;
+          polling = true;
           ticks += 1;
           void (async () => {
             try {
               const refreshed = await callTool('app_refresh_state', {
+                requestId,
                 repoPath: currentRepoRoot,
               });
               if (aiJobIdRef.current !== jobId) return;
               const sc = refreshed.structuredContent as unknown as PanelData | undefined;
               if (
                 sc?.draft &&
+                sc.repo?.repoRoot === currentRepoRoot &&
+                sc.draft.requestId === requestId &&
                 sc.draft.source === 'ai' &&
-                sc.draft.updatedAt !== prevUpdatedAt &&
                 sc.draft.message.trim()
               ) {
                 if (pollTimerRef.current !== null) {
                   window.clearInterval(pollTimerRef.current);
                   pollTimerRef.current = null;
                 }
+                aiJobIdRef.current++;
                 const generatedMessage = sc.draft.message.trim();
                 lastDraftTimestampRef.current = sc.draft.updatedAt;
                 setCommitMessage(sc.draft.message);
                 dirtyMessageRef.current = false;
                 setAiGenerating(false);
-                updateAutoCommitting(false);
-                setPanelData(sc);
+                setAutoCommitting(false);
+                setDraftScope(scopeKey(contextFiles, stagedOnly));
+                if (scopeKey(sc.draft.files ?? [], !!sc.draft.stagedOnly) !== scopeKey(contextFiles, stagedOnly)) {
+                  setDraftScope('mismatch');
+                  showToast('error', 'AI 返回的范围不一致，请重新生成或编辑确认');
+                  return;
+                }
                 if (autoCommit) {
                   showToast('info', 'AI 已生成提交信息，正在自动提交...');
-                  await performCommit(generatedMessage, {
-                    files: commitFiles,
-                    sessionId: commitSessionId,
-                  });
+                  await performCommit(generatedMessage, commitArgs);
                 } else {
-                  showToast('success', 'AI 已生成 commit 草稿并回填');
+                  saveResult(generatedMessage);
+                  showToast('success', 'AI 已生成提交草稿并回填');
                 }
                 return;
               }
             } catch {
               // Keep polling until timeout.
             }
+            polling = false;
             if (ticks >= 60 && aiJobIdRef.current === jobId) {
               setAiGenerating(false);
-              updateAutoCommitting(false);
+              setAutoCommitting(false);
               if (pollTimerRef.current !== null) {
                 window.clearInterval(pollTimerRef.current);
                 pollTimerRef.current = null;
@@ -802,6 +837,8 @@ export default function App() {
 
       // 2. Global view without an owning conversation: run silent backend model (flash_lite / gemini-2.5-flash-lite).
       const directRes = await callTool('app_generate_ai_draft', {
+        requestId,
+        stagedOnly,
         repoPath: currentRepoRoot,
         ...(targetSessionId ? { sessionId: targetSessionId } : {}),
         ...(contextFiles.length > 0 ? { files: contextFiles } : {}),
@@ -821,16 +858,15 @@ export default function App() {
         const generatedMessage = directSc.draft.message.trim();
         lastDraftTimestampRef.current = directSc.draft.updatedAt;
         setCommitMessage(directSc.draft.message);
+        setDraftScope(scopeKey(contextFiles, stagedOnly));
         dirtyMessageRef.current = false;
         setAiGenerating(false);
-        updateAutoCommitting(false);
+        setAutoCommitting(false);
         if (autoCommit) {
           showToast('info', 'AI 已生成提交信息，正在自动提交...');
-          await performCommit(generatedMessage, {
-            files: commitFiles,
-            sessionId: commitSessionId,
-          });
+          await performCommit(generatedMessage, commitArgs);
         } else {
+          saveResult(generatedMessage);
           showToast('success', `已由后台模型 (${directSc.model || 'flash_lite'}) 生成并回填草稿`);
         }
         return;
@@ -838,16 +874,13 @@ export default function App() {
 
       // 3. Final graceful fallback: upgraded rule-based fast draft (do not blind-commit rule draft).
       setAiGenerating(false);
-      updateAutoCommitting(false);
-      showToast(
-        'info',
-        `${directSc?.reason || '当前全局视图暂不支持 AI 生成'}，已生成快速草稿请确认后提交`,
-      );
-      await handleFastDraft(targetSessionId, contextFiles);
+      setAutoCommitting(false);
+      showToast('info', `${directSc?.reason || '当前全局视图暂不支持 AI 生成'}，已生成快速草稿请确认后提交`);
+      await handleFastDraft();
     } catch (err) {
       if (aiJobIdRef.current !== jobId) return;
       setAiGenerating(false);
-      updateAutoCommitting(false);
+      setAutoCommitting(false);
       showToast('error', err instanceof Error ? err.message : String(err));
     }
   };
@@ -874,10 +907,7 @@ export default function App() {
   );
 
   const allDiscardTargets = useMemo(
-    () =>
-      (panelData?.repo?.files ?? [])
-        .filter((f) => f.unstaged || f.untracked)
-        .map((f) => f.path),
+    () => (panelData?.repo?.files ?? []).filter((f) => f.unstaged || f.untracked).map((f) => f.path),
     [panelData?.repo?.files],
   );
 
@@ -897,64 +927,42 @@ export default function App() {
     () => pickedFiles.filter((f) => !f.staged || f.unstaged).map((f) => f.path),
     [pickedFiles],
   );
-  const unstageTargets = useMemo(
-    () => pickedFiles.filter((f) => f.staged).map((f) => f.path),
-    [pickedFiles],
-  );
+  const unstageTargets = useMemo(() => pickedFiles.filter((f) => f.staged).map((f) => f.path), [pickedFiles]);
   const discardTargets = useMemo(
     () => pickedFiles.filter((f) => f.unstaged || f.untracked).map((f) => f.path),
     [pickedFiles],
   );
 
-  const useSelectedForCommit =
-    selectedList.length > 0 && stagedFiles.length === 0;
+  const stagedOnly = scope === 'staged' || (scope === null && stagedFiles.length > 0);
+  const commitPaths = stagedOnly ? stagedFiles.map((f) => f.path) : selectedList;
+  const selectedSession = panelData?.sessions.find((group) => group.conversationId === focusedSessionId);
+  const commitSessionId =
+    !stagedOnly &&
+    selectedSession &&
+    commitPaths.every((path) => selectedSession.files.some((f) => f.path === path))
+      ? focusedSessionId
+      : undefined;
+  const staleDraft = !!commitMessage.trim() && !!draftScope && draftScope !== scopeKey(commitPaths, stagedOnly);
+  const canCommit = commitPaths.length > 0 && !staleDraft && !panelData?.repo?.hasConflicts;
+  const commitModeLabel = stagedOnly ? `提交已暂存 (${commitPaths.length})` : `提交所选 (${commitPaths.length})`;
 
-  const canCommit = (useSelectedForCommit && selectedList.length > 0) || stagedFiles.length > 0;
-
-  const commitModeLabel = useSelectedForCommit
-    ? `提交所选 (${selectedList.length})`
-    : `提交已暂存 (${stagedFiles.length})`;
-
-  const executeCommit = (onlyStaged = false, amend = false) => {
-    if (!currentRepoRoot || busy || aiGenerating) return;
-    const stagedPaths = stagedFiles.map((f) => f.path);
-    const filesToCommit =
-      !onlyStaged && useSelectedForCommit && selectedList.length > 0 ? selectedList : undefined;
-
-    const hasTargets = onlyStaged
-      ? stagedPaths.length > 0
-      : Boolean((filesToCommit && filesToCommit.length > 0) || stagedPaths.length > 0);
-    if (!hasTargets) return;
-
+  const executeCommit = (amend = false) => {
+    if (!currentRepoRoot || busy || aiGenerating || !canCommit) return;
     const trimmed = commitMessage.trim();
-    // Amend rewrites the previous message, so it needs one. Falling through to
-    // the AI path here would add a *new* commit instead — the opposite of what
-    // the button says.
-    if (!trimmed && amend) {
-      showToast('info', '修正会替换上一次提交的信息，请在提交框里填写新的提交信息。');
-      return;
-    }
     if (!trimmed) {
-      const isStagedOnly = onlyStaged || !filesToCommit;
-      void handleAiGenerate({
-        autoCommit: true,
-        commitOnlyStaged: isStagedOnly,
-        filesOverride: isStagedOnly ? stagedPaths : filesToCommit,
-        sessionIdOverride: isStagedOnly ? undefined : focusedSessionId,
-      });
+      if (!amend) void handleAiGenerate(true);
       return;
     }
-
     void performCommit(trimmed, {
-      files: filesToCommit,
-      sessionId: filesToCommit ? focusedSessionId : undefined,
+      ...(stagedOnly ? { expectedStaged: commitPaths } : { files: commitPaths, sessionId: commitSessionId }),
       amend,
     });
   };
 
   const handleViewFileDiff = async (file: GitFileEntry, forceStaged?: boolean) => {
     if (!currentRepoRoot) return;
-    const staged = typeof forceStaged === 'boolean' ? forceStaged : file.staged && !file.unstaged;
+    const seq = ++workDiffSeq.current;
+    const staged = typeof forceStaged === 'boolean' ? forceStaged : file.staged && (!file.unstaged || stagedOnly);
     setDiffDrawer({
       title: file.path,
       filePath: file.path,
@@ -968,6 +976,7 @@ export default function App() {
         filePath: file.path,
         staged,
       });
+      if (seq !== workDiffSeq.current) return;
       const sc = res.structuredContent as { diff?: string } | undefined;
       setDiffDrawer({
         title: file.path,
@@ -977,6 +986,7 @@ export default function App() {
         loading: false,
       });
     } catch (err) {
+      if (seq !== workDiffSeq.current) return;
       setDiffDrawer({
         title: file.path,
         filePath: file.path,
@@ -987,41 +997,38 @@ export default function App() {
     }
   };
 
-  // In the two-pane layouts the diff pane is always on screen, so a selection
-  // with no diff beside it reads as a bug. When the panel auto-selects a file
-  // (first load, repo switch) and nothing is open yet, open its diff too.
-  // Narrow keeps the drawer closed until the user asks for it.
-  const autoDiffForRef = useRef<string | null>(null);
+  // A drawer is only opened by an explicit click. Invalidate both pending
+  // requests when the surface changes before the browser paints it.
+  React.useLayoutEffect(() => {
+    closeDiff();
+    autoDiffForRef.current = -1;
+  }, [mode, activeTab, closeDiff]);
+  const autoDiffForRef = useRef<number>(-1);
   useEffect(() => {
-    if (mode === 'narrow' || !currentRepoRoot) return;
-    // The overview has no diff pane, and its file selections open the overlay
-    // viewer instead; auto-opening here would fire for files the user never
-    // touched in this tab.
     if (activeTab !== 'changes') return;
-    if (diffDrawer?.filePath) return;
-    const first = (panelData?.repo?.files ?? []).find((f) => selectedFiles.has(f.path));
-    if (!first) return;
-    // Guard against a loop: each path opens at most once per repo.
-    const key = `${currentRepoRoot}:${first.path}`;
-    if (autoDiffForRef.current === key) return;
-    autoDiffForRef.current = key;
-    // Deliberately not in the dependency list: `handleViewFileDiff` is
-    // recreated every render, and depending on it would re-fire this effect on
-    // every state change. The call reads the current repo root and file at
-    // invocation time, and the guard above keeps it to one open per path.
-    void handleViewFileDiff(first);
-  }, [mode, activeTab, currentRepoRoot, diffDrawer?.filePath, panelData?.repo?.files, selectedFiles]);
+    if (mode === 'narrow' || !currentRepoRoot) return;
+    const current = !diffDrawer?.overlay && diffDrawer?.filePath && filesByPath.get(diffDrawer.filePath);
+    if (current && autoDiffForRef.current === repoRevision) return;
+    const target = current || panelData?.repo?.files.find((f) => selectedFiles.has(f.path));
+    autoDiffForRef.current = repoRevision;
+    if (target)
+      void handleViewFileDiff(
+        target,
+        current && current.staged && current.unstaged ? diffDrawer?.stagedMode : undefined,
+      );
+    else closeDiff();
+  }, [mode, activeTab, currentRepoRoot, repoRevision, selectedFiles, filesByPath, closeDiff]);
 
   /**
    * Load (or extend) the commit page for a ref.
    *
    * `ref` is the full ref name to follow — a branch, a tag, or `HEAD` — and
-   * `limit` grows when the user asks for more. A generation token discards a
+   * `skip` moves forward on each page. A generation token discards a
    * response that arrives after the user already picked another ref, which is
    * the same stale-response bug the file diff had.
    */
   const loadHistory = useCallback(
-    async (ref: string | null, limit: number) => {
+    async (ref: string | null, limit: number, skip = 0) => {
       if (!currentRepoRoot) return;
       const seq = ++historySeqRef.current;
       setHistoryLoading(true);
@@ -1030,13 +1037,17 @@ export default function App() {
           repoPath: currentRepoRoot,
           ...(ref ? { ref } : {}),
           limit,
+          skip,
         });
         if (historySeqRef.current !== seq) return;
         const sc = res.structuredContent as { logs?: CommitLogEntry[] } | undefined;
-        setOverviewEntries(sc?.logs ?? []);
+        const page = sc?.logs ?? [];
+        setOverviewEntries((previous) => (skip ? previous.concat(page) : page));
+        setHasMore(page.length === limit);
       } catch (err) {
         if (historySeqRef.current !== seq) return;
-        setOverviewEntries([]);
+        if (!skip) setOverviewEntries([]);
+        setHasMore(false);
         showToast('error', err instanceof Error ? err.message : String(err));
       } finally {
         if (historySeqRef.current === seq) setHistoryLoading(false);
@@ -1077,19 +1088,18 @@ export default function App() {
       void loadCommitSummary(entry.hash);
       // Clear a previously opened commit file so the diff pane does not keep
       // showing a file from another commit under the new commit's title.
-      setDiffDrawer((prev) => (prev?.filePath ? null : prev));
+      closeDiff();
     },
-    [loadCommitSummary],
+    [loadCommitSummary, closeDiff],
   );
 
-  const handleFollowRef = useCallback(
-    (row: RefRow | null) => {
-      setFollowedRef(row);
-      setHistoryLimit(HISTORY_PAGE_SIZE);
-      void loadHistory(row?.name ?? null, HISTORY_PAGE_SIZE);
-    },
-    [loadHistory],
-  );
+  const handleFollowRef = (row: RefRow | null) => {
+    setFollowedRef(row);
+    setSelectedRef(null);
+    setOverviewEntries([]);
+    setHasMore(false);
+    setHistoryFilter(EMPTY_HISTORY_FILTER);
+  };
 
   const handleOpenCommitFile = useCallback(
     async (path: string, origPath?: string) => {
@@ -1135,16 +1145,22 @@ export default function App() {
     [callTool, currentRepoRoot, selectedRef],
   );
 
-  /** The commit the action dialogs operate on: the selected one. */
+  const filteredEntries = useMemo(
+    () => filterHistory(overviewEntries, historyFilter),
+    [overviewEntries, historyFilter],
+  );
+  const [actionTarget, setActionTarget] = useState<{ repo: string; hash: string } | null>(null);
   const actionCommit = useMemo(
-    () => overviewEntries.find((entry) => entry.hash === selectedRef) ?? null,
-    [overviewEntries, selectedRef],
+    () => filteredEntries.find((entry) => entry.hash === selectedRef) ?? null,
+    [filteredEntries, selectedRef],
   );
 
   const openActionDialog = useCallback(
     async (which: 'revert' | 'reset' | 'tag') => {
       if (!currentRepoRoot || !actionCommit) return;
       setActionError(null);
+      const seq = ++resetSeq.current;
+      setActionTarget({ repo: currentRepoRoot, hash: actionCommit.hash });
       setActionDialog(which);
       if (which !== 'reset') return;
       // Load the loss list before the user can confirm a hard reset.
@@ -1155,20 +1171,26 @@ export default function App() {
           repoPath: currentRepoRoot,
           hash: actionCommit.hash,
         });
-        const sc = res.structuredContent as { files?: string[]; untracked?: string[] } | undefined;
-        setResetPreview({ files: sc?.files ?? [], untracked: sc?.untracked ?? [] });
+        if (resetSeq.current !== seq) return;
+        const sc = res.structuredContent as { files?: string[]; collisions?: string[] } | undefined;
+        if (!Array.isArray(sc?.files) || !Array.isArray(sc.collisions))
+          throw new Error('重置预览不完整，请更新并重启插件服务');
+        setResetPreview({ files: sc.files, collisions: sc.collisions });
       } catch (err) {
+        if (resetSeq.current !== seq) return;
         // A preview failure must not block the dialog: soft/mixed stay safe, and
         // a hard reset keeps its confirm button disabled until a list exists.
         setActionError(err instanceof Error ? err.message : String(err));
       } finally {
-        setResetPreviewLoading(false);
+        if (resetSeq.current === seq) setResetPreviewLoading(false);
       }
     },
     [actionCommit, callTool, currentRepoRoot],
   );
 
   const closeActionDialog = useCallback(() => {
+    resetSeq.current++;
+    setActionTarget(null);
     setActionDialog(null);
     setActionError(null);
     setResetPreview(null);
@@ -1181,26 +1203,31 @@ export default function App() {
       if (nextPanel) applyPanelPayload(nextPanel);
       showToast('success', successMessage);
       closeActionDialog();
-      await refreshState({ silent: true });
-      await loadHistory(followedRef?.name ?? null, historyLimit);
+      if (!nextPanel) await refreshState({ silent: true });
     },
-    [applyPanelPayload, closeActionDialog, followedRef, historyLimit, loadHistory, refreshState, showToast],
+    [applyPanelPayload, closeActionDialog, refreshState, showToast],
   );
 
   const runHistoryAction = useCallback(
     async (fn: () => Promise<{ message: string; nextPanel?: PanelData }>) => {
+      if (
+        !actionTarget ||
+        actionTarget.repo !== lastRepoRootRef.current ||
+        actionTarget.hash !== actionCommit?.hash
+      )
+        return;
       setActionBusy(true);
       setActionError(null);
       try {
         const { message, nextPanel } = await fn();
-        await finishHistoryAction(message, nextPanel);
+        if (actionTarget.repo === lastRepoRootRef.current) await finishHistoryAction(message, nextPanel);
       } catch (err) {
         setActionError(err instanceof Error ? err.message : String(err));
       } finally {
         setActionBusy(false);
       }
     },
-    [finishHistoryAction],
+    [actionTarget, actionCommit, finishHistoryAction],
   );
 
   const handleRevertCommit = useCallback(() => {
@@ -1213,8 +1240,7 @@ export default function App() {
         confirm: true,
       });
       const sc = res.structuredContent as
-        | { shortHash?: string; subject?: string; panelData?: PanelData }
-        | undefined;
+        { shortHash?: string; subject?: string; panelData?: PanelData } | undefined;
       return {
         message: `已还原 ${entry.shortHash} → 新提交 [${sc?.shortHash ?? ''}] ${sc?.subject ?? ''}`.trim(),
         nextPanel: sc?.panelData,
@@ -1233,10 +1259,10 @@ export default function App() {
           mode,
           confirm: true,
           ...(mode === 'hard' ? { confirmHard: true } : {}),
+          expectedLoss: mode === 'hard' ? resetPreview?.files : undefined,
         });
         const sc = res.structuredContent as
-          | { shortHash?: string; lostFiles?: string[]; panelData?: PanelData }
-          | undefined;
+          { shortHash?: string; lostFiles?: string[]; panelData?: PanelData } | undefined;
         const lost = sc?.lostFiles?.length ?? 0;
         return {
           message: `已${mode} 重置到 ${sc?.shortHash ?? entry.shortHash}${lost > 0 ? `，丢弃了 ${lost} 个文件的未提交改动` : ''}`,
@@ -1244,7 +1270,7 @@ export default function App() {
         };
       });
     },
-    [actionCommit, callTool, currentRepoRoot, runHistoryAction],
+    [actionCommit, callTool, currentRepoRoot, runHistoryAction, resetPreview],
   );
 
   const handleCreateTag = useCallback(
@@ -1260,8 +1286,7 @@ export default function App() {
           ...(message ? { message } : {}),
         });
         const sc = res.structuredContent as
-          | { name?: string; shortHash?: string; panelData?: PanelData }
-          | undefined;
+          { name?: string; shortHash?: string; panelData?: PanelData } | undefined;
         return {
           message: `已创建标签 ${sc?.name ?? name} → ${sc?.shortHash ?? entry.shortHash}`,
           nextPanel: sc?.panelData,
@@ -1313,7 +1338,11 @@ export default function App() {
   }, []);
 
   const handleToggleGroup = useCallback(
-    (files: GitFileEntry[], select: boolean) => applySelection(files.map((f) => f.path), select),
+    (files: GitFileEntry[], select: boolean) =>
+      applySelection(
+        files.map((f) => f.path),
+        select,
+      ),
     [applySelection],
   );
   const handleToggleDir = handleToggleGroup;
@@ -1345,30 +1374,17 @@ export default function App() {
     }
   }, []);
 
-  const handleRefreshList = useCallback(async () => {
-    setRefreshingList(true);
-    try {
-      await refreshState({ silent: true, forceDraftSync: false });
-    } finally {
-      setRefreshingList(false);
-    }
-  }, [refreshState]);
-
-  /**
-   * Bulk worktree discard.
-   *
-   * Opened through the panel's own confirmation dialog rather than a native
-   * modal: a sandboxed host iframe may refuse to open one, in which case the
-   * call silently returns false and the button looks dead.
-   */
-  const handleDiscardMany = useCallback((paths: string[]) => {
-    if (paths.length === 0) return;
-    setDiscardPrompt(paths);
-  }, []);
+  const handleDiscardMany = useCallback(
+    (paths: string[]) => {
+      if (paths.length && currentRepoRoot) setDiscardPrompt({ paths, repo: currentRepoRoot });
+    },
+    [currentRepoRoot],
+  );
 
   const confirmDiscardMany = useCallback(async () => {
-    const paths = discardPrompt ?? [];
-    if (!currentRepoRoot || paths.length === 0) return;
+    if (!discardPrompt || discardPrompt.repo !== lastRepoRootRef.current || discardPrompt.repo !== currentRepoRoot)
+      return;
+    const { paths } = discardPrompt;
     await runPanelMutation(async () => {
       const res = await callTool('app_discard_files', {
         repoPath: currentRepoRoot,
@@ -1387,8 +1403,7 @@ export default function App() {
   /** Session-group actions address the group by the key the list hands back. */
   const sessionByKey = useCallback(
     (key: string) =>
-      (panelData?.sessions ?? []).find((session) => `session:${session.conversationId}` === key) ??
-      null,
+      (panelData?.sessions ?? []).find((session) => `session:${session.conversationId}` === key) ?? null,
     [panelData?.sessions],
   );
 
@@ -1396,6 +1411,7 @@ export default function App() {
     (key: string) => {
       const group = sessionByKey(key);
       if (!group) return;
+      setScope('selected');
       setFocusedSessionId(group.isUnassigned ? undefined : group.conversationId);
       setSelectedFiles(new Set(group.files.map((f) => f.path)));
       setActiveTab('changes');
@@ -1409,6 +1425,7 @@ export default function App() {
       if (!group) return;
       const paths = group.files.map((f) => f.path);
       const sid = group.isUnassigned ? undefined : group.conversationId;
+      setScope('selected');
       setFocusedSessionId(sid);
       setSelectedFiles(new Set(paths));
       void handleFastDraft(sid, paths);
@@ -1425,45 +1442,58 @@ export default function App() {
     [handleStageFiles, sessionByKey],
   );
 
-  // The overview's own cache is per repository: switching repos invalidates
-  // every hash, ref and file path in it. One effect owns the reset so a load
-  // started for the old repo cannot land in the new one's state.
-  const overviewRepoRef = useRef<string | null>(null);
-  const historyLoadedForRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (overviewRepoRef.current === currentRepoRoot) return;
-    overviewRepoRef.current = currentRepoRoot ?? null;
-    historyLoadedForRef.current = null;
-    setSelectedRef(null);
-    setFollowedRef(null);
-    setHistoryFilter(EMPTY_HISTORY_FILTER);
-    setOverviewEntries([]);
-    setCommitSummary(null);
-    setSummaryError(null);
-    setDiffDrawer((prev) => (prev?.filePath ? null : prev));
-  }, [currentRepoRoot]);
-
-  // Load the history the first time the tab is shown for this repo. The page
-  // limit is an argument to the user's "load more" call, not a dependency.
+  // The panel payload and the log are separate requests. Every accepted
+  // refresh invalidates the log, including an unchanged repo after checkout.
   useEffect(() => {
     if (activeTab !== 'overview' || !currentRepoRoot) return;
-    if (historyLoadedForRef.current === currentRepoRoot) return;
-    historyLoadedForRef.current = currentRepoRoot;
-    setHistoryLimit(HISTORY_PAGE_SIZE);
     void loadHistory(followedRef?.name ?? null, HISTORY_PAGE_SIZE);
-  }, [activeTab, currentRepoRoot, followedRef, loadHistory]);
+    return () => {
+      historySeqRef.current++;
+    };
+  }, [activeTab, currentRepoRoot, followedRef, repoRevision, loadHistory]);
 
-  // Select the newest commit once a page arrives with nothing selected, so the
-  // right pane is never empty while a history is on screen.
+  const loadNextPage = useCallback(() => {
+    void loadHistory(
+      followedRef?.name ?? null,
+      isHistoryFiltered(historyFilter) ? 200 : HISTORY_PAGE_SIZE,
+      overviewEntries.length,
+    );
+  }, [loadHistory, followedRef, historyFilter, overviewEntries.length]);
+
+  useEffect(() => {
+    if (
+      activeTab !== 'overview' ||
+      !isHistoryFiltered(historyFilter) ||
+      !hasMore ||
+      historyLoading ||
+      filteredEntries.length
+    )
+      return;
+    const timer = window.setTimeout(loadNextPage, 300);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, historyFilter, hasMore, historyLoading, filteredEntries.length, loadNextPage]);
+
   useEffect(() => {
     if (activeTab !== 'overview') return;
-    if (overviewEntries.length === 0) return;
-    if (selectedRef && overviewEntries.some((entry) => entry.hash === selectedRef)) return;
-    const first = overviewEntries[0]!;
-    setSelectedRef(first.hash);
-    void loadCommitSummary(first.hash);
-  }, [activeTab, overviewEntries, selectedRef, loadCommitSummary]);
+    if (!filteredEntries.length) {
+      summarySeqRef.current++;
+      setSelectedRef(null);
+      setCommitSummary(null);
+      setSummaryLoading(false);
+      return;
+    }
+    if (selectedRef && filteredEntries.some((entry) => entry.hash === selectedRef)) return;
+    handleSelectCommit(filteredEntries[0]!);
+  }, [activeTab, filteredEntries, selectedRef, handleSelectCommit]);
 
+  useEffect(() => {
+    if (actionTarget && (actionTarget.repo !== currentRepoRoot || actionTarget.hash !== actionCommit?.hash))
+      closeActionDialog();
+  }, [actionTarget, actionCommit, currentRepoRoot, closeActionDialog]);
+  const locked = busy || aiGenerating || actionBusy;
+
+  const diffFile = diffDrawer?.filePath ? filesByPath.get(diffDrawer.filePath) : undefined;
+  const mixedDiff = !!(diffFile?.staged && diffFile.unstaged);
   const totalFiles = panelData?.repo?.files.length ?? 0;
 
   // The tab body is shared by the narrow single column and the two-pane
@@ -1471,8 +1501,7 @@ export default function App() {
   // Narrowing here (rather than at each use) keeps the two call sites from
   // drifting apart by declaring different locals.
   const repo = panelData?.repo;
-  const emptyDiffHint =
-    activeTab === 'changes' ? '点击左侧文件查看差异' : '点击左侧提交查看详情';
+  const emptyDiffHint = mode === 'stacked' ? '点击上方文件查看差异' : '点击左侧文件查看差异';
 
   // Repository-state notices live inside `ChangesPage` (they describe the work
   // tree, not the history); the overview has nothing to do with them.
@@ -1484,21 +1513,27 @@ export default function App() {
       repo={repo}
       stats={panelData.stats}
       lastCommitAt={lastCommitAt}
+      key={currentRepoRoot}
+      activePath={diffDrawer?.filePath}
+      stagedOnly={stagedOnly}
+      staleDraft={staleDraft}
+      onChangeScope={setScope}
+      onCancelGeneration={() => {
+        cancelGeneration();
+        showToast('info', '已取消等待，不会回填或自动提交');
+      }}
       groups={changeGroups}
       view={changeView}
       selectedFiles={selectedFiles}
-      busy={busy}
+      busy={locked}
       stageTargets={stageTargets}
       unstageTargets={unstageTargets}
       discardTargets={discardTargets}
       allDiscardTargets={allDiscardTargets}
       hasStaged={stagedFiles.length > 0}
-      refreshing={refreshingList}
       collapsedGroups={collapsedGroups}
       collapsedDirs={collapsedDirs}
-      emptyHint={
-        hasSessionAttribution ? '当前没有改动归属到会话，工作区是干净的。' : undefined
-      }
+      emptyHint={hasSessionAttribution ? '当前没有改动归属到会话，工作区是干净的。' : undefined}
       commitMessage={commitMessage}
       selectedCount={selectedList.length}
       stagedCount={stagedFiles.length}
@@ -1517,14 +1552,15 @@ export default function App() {
       onOpenFile={(p) => void handleOpenFileInEditor(p)}
       onStageFile={(p) => handleStageFiles([p])}
       onUnstageFile={(p) => handleUnstageFiles([p])}
-      onDiscardFile={handleDiscardFile}
+      onStageDirectory={handleStageFiles}
+      onDiscardFile={(path) => handleDiscardMany([path])}
       onStagePicked={() => handleStageFiles(stageTargets)}
       onStageAll={() => handleStageFiles([], true)}
+      onUnstagePicked={() => handleUnstageFiles(unstageTargets)}
       onUnstageAll={() => handleUnstageFiles([], true)}
       onDiscardPicked={() => void handleDiscardMany(discardTargets)}
       onDiscardAll={() => void handleDiscardMany(allDiscardTargets)}
       onPickView={handlePickView}
-      onRefresh={() => void handleRefreshList()}
       onToggleGroupCollapse={handleToggleGroupCollapse}
       onToggleDirCollapse={handleToggleDirCollapse}
       onSelectOnlySession={handleSelectOnlySessionGroup}
@@ -1535,7 +1571,7 @@ export default function App() {
       onAiGenerate={() => void handleAiGenerate()}
       onClearMessage={() => handleChangeMessage('')}
       onCommit={() => executeCommit(false)}
-      onAmendCommit={() => executeCommit(false, true)}
+      onAmendCommit={() => executeCommit(true)}
     />
   );
 
@@ -1545,7 +1581,8 @@ export default function App() {
   const overviewNode =
     repo && activeTab === 'overview' ? (
       <OverviewTab
-        mode={mode}
+        mode={overviewMode}
+        key={currentRepoRoot}
         branches={panelData.branches}
         tags={panelData.tags ?? []}
         stashes={panelData.stashes}
@@ -1554,20 +1591,16 @@ export default function App() {
         onFilterChange={setHistoryFilter}
         selectedHash={selectedRef}
         onSelectCommit={handleSelectCommit}
-        summary={commitSummary}
+        summary={commitSummary?.hash === selectedRef ? commitSummary : null}
         summaryLoading={summaryLoading}
         summaryError={summaryError}
-        activeFilePath={diffDrawer?.filePath ?? null}
+        activeFilePath={diffDrawer?.overlay ? diffDrawer.filePath ?? null : null}
         onOpenCommitFile={(path, origPath) => void handleOpenCommitFile(path, origPath)}
         selectedRef={followedRef ? refKeyOf(followedRef) : null}
         onFollowRef={handleFollowRef}
-        busy={busy}
-        hasMore={overviewEntries.length >= historyLimit && historyLimit < HISTORY_PAGE_MAX}
-        onLoadMore={() => {
-          const next = Math.min(HISTORY_PAGE_MAX, historyLimit + HISTORY_PAGE_SIZE);
-          setHistoryLimit(next);
-          void loadHistory(followedRef?.name ?? null, next);
-        }}
+        busy={locked || historyLoading}
+        hasMore={hasMore}
+        onLoadMore={loadNextPage}
         loadingMore={historyLoading}
         onCheckout={handleCheckoutBranch}
         onCreateBranch={handleCreateBranch}
@@ -1582,7 +1615,7 @@ export default function App() {
     <div className="app-shell" ref={setRootEl} data-layout={mode} data-fullscreen={fullscreen}>
       <Header
         repo={panelData?.repo ?? null}
-        busy={busy}
+        busy={locked}
         onRefresh={() => void refreshState({ forceDraftSync: false })}
         onSync={handleSync}
       />
@@ -1604,30 +1637,47 @@ export default function App() {
             onClick={() => setActiveTab(tab.id)}
           >
             {tab.label}
-            {tab.id === 'changes' && totalFiles > 0 && (
-              <span className="tab-badge">{totalFiles}</span>
-            )}
+            {tab.id === 'changes' && totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
           </button>
         ))}
       </nav>
+
+      {toast && (
+        <div className={`toast ${toast.type}`} role="status">
+          <span>{toast.text}</span>
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => setToast(null)}
+            style={{ color: 'inherit' }}
+            aria-label="关闭提示"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+      )}
 
       <main
         className={`main-body main-body--${mode}${
           panelData?.repo && activeTab === 'changes' ? ' main-body--changes' : ''
         }${activeTab === 'settings' ? ' main-body--settings' : ''}`}
       >
-        {!connected ? (
-          <div className="empty-state">正在连接 Antigravity 宿主...</div>
-        ) : activeTab === 'settings' ? (
-          panelData && (
+        {connected && panelData && (
+          <div hidden={activeTab !== 'settings'}>
             <SettingsPage
               prefs={panelData.prefs}
-              commitRules={panelData.commitRules}
-              busy={busy || aiGenerating}
+              commitRules={
+                panelData.projectRules ??
+                (panelData.commitRules?.source === 'project' ? panelData.commitRules : null)
+              }
+              busy={locked}
               onSaveCommitRules={handleSaveCommitRules}
             />
-          )
-        ) : !panelData?.repo ? (
+          </div>
+        )}
+        {!connected ? (
+          <div className="empty-state">正在连接 Antigravity 宿主...</div>
+        ) : activeTab === 'settings' ? null : !panelData?.repo ? (
           <div className="empty-state">
             {panelData?.error ||
               '未检测到当前会话的 Git 工作区。面板会自动跟随所在工作区，请先在编辑器中打开一个 Git 项目。'}
@@ -1650,12 +1700,10 @@ export default function App() {
                   diffText: diffDrawer?.diffText ?? '',
                   loading: diffDrawer?.loading ?? false,
                   stagedMode: diffDrawer?.stagedMode,
-                  canToggleStaged: Boolean(diffDrawer?.filePath),
+                  canToggleStaged: mixedDiff,
                   onToggleStaged: diffDrawer?.filePath
                     ? (nextStaged) => {
-                        const target = panelData.repo?.files.find(
-                          (f) => f.path === diffDrawer.filePath,
-                        );
+                        const target = panelData.repo?.files.find((f) => f.path === diffDrawer.filePath);
                         if (target) void handleViewFileDiff(target, nextStaged);
                       }
                     : undefined,
@@ -1672,7 +1720,7 @@ export default function App() {
         )}
       </main>
 
-      {actionDialog === 'revert' && actionCommit && (
+      {actionDialog === 'revert' && actionCommit && actionTarget?.hash === actionCommit.hash && (
         <RevertDialog
           entry={actionCommit}
           busy={actionBusy}
@@ -1682,20 +1730,20 @@ export default function App() {
         />
       )}
 
-      {actionDialog === 'reset' && actionCommit && (
+      {actionDialog === 'reset' && actionCommit && actionTarget?.hash === actionCommit.hash && (
         <ResetDialog
           entry={actionCommit}
           busy={actionBusy}
           error={actionError}
           lostFiles={resetPreview?.files ?? null}
-          untrackedFiles={resetPreview?.untracked ?? null}
+          collisions={resetPreview?.collisions ?? []}
           previewLoading={resetPreviewLoading}
           onConfirm={handleResetCommit}
           onClose={closeActionDialog}
         />
       )}
 
-      {actionDialog === 'tag' && actionCommit && (
+      {actionDialog === 'tag' && actionCommit && actionTarget?.hash === actionCommit.hash && (
         <TagDialog
           entry={actionCommit}
           busy={actionBusy}
@@ -1707,7 +1755,7 @@ export default function App() {
 
       {discardPrompt && (
         <DiscardDialog
-          paths={discardPrompt}
+          paths={discardPrompt.paths}
           keepStaged={stagedFiles.length > 0}
           busy={busy}
           onConfirm={() => void confirmDiscardMany()}
@@ -1734,7 +1782,7 @@ export default function App() {
           title={diffDrawer.title}
           diffText={diffDrawer.diffText}
           loading={diffDrawer.loading}
-          canToggleStaged={Boolean(diffDrawer.filePath) && !diffDrawer.overlay}
+          canToggleStaged={Boolean(diffDrawer.filePath) && !diffDrawer.overlay && mixedDiff}
           stagedMode={diffDrawer.stagedMode}
           onToggleStaged={
             diffDrawer.filePath && !diffDrawer.overlay
@@ -1744,26 +1792,9 @@ export default function App() {
                 }
               : undefined
           }
-          onOpenFile={
-            diffDrawer.filePath ? () => void handleOpenFileInEditor(diffDrawer.filePath!) : undefined
-          }
-          onClose={() => setDiffDrawer(null)}
+          onOpenFile={diffDrawer.filePath ? () => void handleOpenFileInEditor(diffDrawer.filePath!) : undefined}
+          onClose={closeDiff}
         />
-      )}
-
-      {toast && (
-        <div className={`toast ${toast.type}`} role="status">
-          <span>{toast.text}</span>
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            onClick={() => setToast(null)}
-            style={{ color: 'inherit' }}
-            aria-label="关闭提示"
-          >
-            <Icon name="close" />
-          </button>
-        </div>
       )}
     </div>
   );

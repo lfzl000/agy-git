@@ -171,6 +171,8 @@ export class PluginStore {
     const convKey = patch.conversationIdForRepo || patch.activeConversationId;
     if (convKey && resolvedRepo) {
       conversationRepoMap[convKey] = resolvedRepo;
+    } else if (convKey && observedNothing) {
+      delete conversationRepoMap[convKey];
     }
 
     // Keep map sizes bounded to the most recent 60 entries.
@@ -335,6 +337,33 @@ export class PluginStore {
 
   saveSnapshot(repoRoot: string, snapshot: RepoSnapshot): void {
     writeJsonAtomic(this.snapshotPath(repoRoot), snapshot);
+  }
+
+  // Conversation and panel tools can run in different server processes.
+  // Keep pending replies separate from the user's saved draft. Only the
+  // requesting panel may promote a reply after checking its job and scope.
+  private replyPath(repoRoot: string, requestId: string) {
+    const id = crypto.createHash('sha256').update(requestId).digest('hex');
+    return path.join(this.repoDir(repoRoot), 'draft-replies', id + '.json');
+  }
+
+  saveDraftReply(repoRoot: string, draft: CommitDraft): void {
+    if (!draft.requestId) throw new Error('缺少请求编号');
+    const file = this.replyPath(repoRoot, draft.requestId);
+    const dir = path.dirname(file);
+    writeJsonAtomic(file, draft);
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue;
+      const candidate = path.join(dir, name);
+      const stat = fs.statSync(candidate, { throwIfNoEntry: false });
+      if (stat && Date.now() - stat.mtimeMs > 300_000) fs.rmSync(candidate, { force: true });
+    }
+  }
+
+  getDraftReply(repoRoot: string, requestId: string): CommitDraft | null {
+    const file = this.replyPath(repoRoot, requestId);
+    const reply = readJsonSafe<CommitDraft | null>(file, null);
+    return reply?.requestId === requestId ? reply : null;
   }
 
   getDraft(repoRoot: string): CommitDraft | null {

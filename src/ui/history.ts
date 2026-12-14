@@ -1,15 +1,8 @@
-/**
- * Filters for the commit list in the overview.
- *
- * These run over the commits already loaded, not over the whole repository: the
- * panel asks git for a bounded page (`git log -n`), and claiming to search
- * "all history" while only looking at 60 commits would be a lie in the UI. The
- * placeholder says what is actually searched.
- */
+// Filter loaded pages locally. The overview fetches additional pages for
+// unmatched queries and exposes a continuation button for partial results.
 import type { CommitLogEntry } from '../shared/types';
 
 export const HISTORY_PAGE_SIZE = 60;
-export const HISTORY_PAGE_MAX = 400;
 
 export interface HistoryFilter {
   /** Free text matched against the subject, the body and the hash prefix. */

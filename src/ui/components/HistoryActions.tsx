@@ -8,6 +8,7 @@
  * that states what will happen and, for a hard reset, lists the exact files
  * that will be lost.
  */
+import { Modal } from './Controls';
 import React, { useState } from 'react';
 import type { CommitLogEntry, ResetMode } from '../../shared/types';
 import { Icon } from './Icon';
@@ -22,12 +23,10 @@ export interface RevertDialogProps {
 
 export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertDialogProps) {
   return (
-    <div className="overlay" onClick={onClose}>
+    <Modal label="还原此提交" busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
-        role="dialog"
-        aria-modal="true"
-        aria-label="还原此提交"
+
         onClick={(event) => event.stopPropagation()}
       >
         <div className="overlay__header">
@@ -35,7 +34,7 @@ export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertD
             <Icon name="revert" className="icon--inline" />
             还原此提交
           </span>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
             关闭
           </button>
         </div>
@@ -52,26 +51,20 @@ export function RevertDialog({ entry, busy, error, onConfirm, onClose }: RevertD
             </div>
           </div>
           <p className="overlay__note">
-            如果这个提交改动的文件当前还有未提交的修改，或撤销时产生冲突，操作会自动取消，
-            工作区保持原样。
+            如果这个提交改动的文件当前还有未提交的修改，或撤销时产生冲突，操作会自动取消， 工作区保持原样。
           </p>
           {error && <div className="overlay__error">{error}</div>}
         </div>
         <div className="overlay__footer">
-          <button type="button" className="btn btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
             取消
           </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            disabled={busy}
-            onClick={onConfirm}
-          >
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={onConfirm}>
             {busy ? '还原中…' : '确认还原'}
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -81,7 +74,7 @@ export interface ResetDialogProps {
   error: string | null;
   /** Files a hard reset would discard, loaded when the dialog opens. */
   lostFiles: string[] | null;
-  untrackedFiles: string[] | null;
+  collisions: string[];
   previewLoading: boolean;
   onConfirm: (mode: ResetMode) => void;
   onClose: () => void;
@@ -98,7 +91,7 @@ export function ResetDialog({
   busy,
   error,
   lostFiles,
-  untrackedFiles,
+  collisions,
   previewLoading,
   onConfirm,
   onClose,
@@ -108,15 +101,13 @@ export function ResetDialog({
   // The loss list must be in front of the user before a hard reset can be
   // confirmed. Disabled while it loads AND when it failed to load (`lostFiles`
   // null): "we could not tell you what this deletes" is not permission.
-  const hardBlocked = mode === 'hard' && (previewLoading || lostFiles === null);
+  const hardBlocked = mode === 'hard' && (previewLoading || lostFiles === null || collisions.length > 0);
 
   return (
-    <div className="overlay" onClick={onClose}>
+    <Modal label="重置到此提交" busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
-        role="dialog"
-        aria-modal="true"
-        aria-label="重置到此提交"
+
         onClick={(event) => event.stopPropagation()}
       >
         <div className="overlay__header">
@@ -124,7 +115,7 @@ export function ResetDialog({
             <Icon name="reset" className="icon--inline" />
             重置到此提交
           </span>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
             关闭
           </button>
         </div>
@@ -162,19 +153,23 @@ export function ResetDialog({
                 </div>
               )}
               {!previewLoading && lostFiles !== null && lostFiles.length === 0 && (
-                <div className="overlay__hint">没有未提交的改动会被丢弃。</div>
+                <div className="overlay__hint">没有已跟踪文件的未提交改动。</div>
               )}
               {!previewLoading && lostFiles !== null && lostFiles.length > 0 && (
                 <ul className="overlay__file-list">
-                  {lostFiles.slice(0, 20).map((file) => (
+                  {lostFiles.map((file) => (
                     <li key={file}>{file}</li>
                   ))}
-                  {lostFiles.length > 20 && <li>… 另有 {lostFiles.length - 20} 个</li>}
                 </ul>
               )}
-              {!previewLoading && untrackedFiles && untrackedFiles.length > 0 && (
-                <div className="overlay__hint">
-                  {untrackedFiles.length} 个未跟踪文件不会被删除（重置不会动未跟踪文件）。
+              {collisions.length > 0 && (
+                <div role="alert">
+                  以下未跟踪或被忽略的文件会被覆盖。请先移走或备份，硬重置已禁用。
+                  <ul className="overlay__file-list">
+                    {collisions.map((file) => (
+                      <li key={file}>{file}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>
@@ -183,7 +178,7 @@ export function ResetDialog({
           {error && <div className="overlay__error">{error}</div>}
         </div>
         <div className="overlay__footer">
-          <button type="button" className="btn btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
             取消
           </button>
           <button
@@ -196,7 +191,7 @@ export function ResetDialog({
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -219,12 +214,10 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
   };
 
   return (
-    <div className="overlay" onClick={onClose}>
+    <Modal label="创建标签" busy={busy} onClose={onClose}>
       <div
         className="overlay__panel overlay__panel--confirm"
-        role="dialog"
-        aria-modal="true"
-        aria-label="创建标签"
+
         onClick={(event) => event.stopPropagation()}
       >
         <div className="overlay__header">
@@ -232,7 +225,7 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
             <Icon name="tag" className="icon--inline" />
             创建标签
           </span>
-          <button type="button" className="btn btn-xs" onClick={onClose}>
+          <button type="button" className="btn btn-xs" disabled={busy} onClick={onClose}>
             关闭
           </button>
         </div>
@@ -267,19 +260,15 @@ export function TagDialog({ entry, busy, error, onCreate, onClose }: TagDialogPr
           </p>
           {error && <div className="overlay__error">{error}</div>}
           <div className="overlay__footer">
-            <button type="button" className="btn btn-sm" onClick={onClose}>
+            <button type="button" className="btn btn-sm" disabled={busy} onClick={onClose}>
               取消
             </button>
-            <button
-              type="submit"
-              className="btn btn-sm btn-primary"
-              disabled={busy || !name.trim()}
-            >
+            <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !name.trim()}>
               {busy ? '创建中…' : '创建标签'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </Modal>
   );
 }

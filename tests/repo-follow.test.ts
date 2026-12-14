@@ -1,14 +1,35 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import os from 'node:os';
+import { handleToolCall, resolveTargetRepo } from '../src/server/tools.js';
+import { extractContextFromMeta, lastViewedConversationId } from '../src/server/workspace.js';
+import { runGit } from '../src/shared/git.js';
+import { PluginStore } from '../src/shared/store.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const APP = fs.readFileSync(path.join(ROOT, 'src/ui/App.tsx'), 'utf8');
 const HEADER = fs.readFileSync(path.join(ROOT, 'src/ui/components/Header.tsx'), 'utf8');
-const SERVER = fs.readFileSync(path.join(ROOT, 'src/server/tools.ts'), 'utf8');
-const STORE = fs.readFileSync(path.join(ROOT, 'src/shared/store.ts'), 'utf8');
-const HOOK = fs.readFileSync(path.join(ROOT, 'src/hook/index.ts'), 'utf8');
+const temporary: string[] = [];
+
+function tempDir() {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-follow-')));
+  temporary.push(dir);
+  return dir;
+}
+
+async function repo() {
+  const dir = tempDir();
+  await runGit(dir, ['init', '-b', 'main']);
+  return dir;
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  for (const dir of temporary.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 /**
  * The panel follows the session's workspace. It does not ask, and it cannot be
@@ -34,42 +55,100 @@ describe('the panel follows the session workspace', () => {
     expect(refresh.slice(0, 700)).toMatch(/callTool\('app_refresh_state', \{\}\)/);
   });
 
-  it('ranks the hook pairing above the frozen environment mapping', () => {
-    const fn = SERVER.slice(SERVER.indexOf('export async function resolveTargetRepo'));
-    const body = fn.slice(0, 5200);
-    // Both orderings exist in the body; the hook's own record must come first.
-    const observedAt = body.indexOf('        observedConvMapped,');
-    const envAt = body.indexOf('        envProjMapped,');
-    expect(observedAt).toBeGreaterThan(-1);
-    expect(envAt).toBeGreaterThan(-1);
-    expect(observedAt).toBeLessThan(envAt);
+  it('uses the host conversation for each request even with a frozen sidecar and another active hook', async () => {
+    const first = await repo();
+    const second = await repo();
+    const store = new PluginStore(tempDir());
+    store.updateRuntime({ activeRepoRoot: first, conversationIdForRepo: 'one', projectId: 'sidecar' });
+    store.updateRuntime({ activeRepoRoot: second, conversationIdForRepo: 'two' });
+    vi.stubEnv('ANTIGRAVITY_PROJECT_ID', 'sidecar');
+    vi.stubEnv('ANTIGRAVITY_CONVERSATION_ID', 'one');
+    for (const [id, root] of [['two', second], ['one', first], ['two', second]]) {
+      const ctx = extractContextFromMeta({ 'antigravity.google/conversation_id': id, conversationId: 'stale' });
+      const panel = await handleToolCall(store, 'app_refresh_state', {}, ctx);
+      expect(panel.structuredContent).toMatchObject({ repo: { repoRoot: root }, activeConversationId: id });
+      const check = await handleToolCall(store, 'app_refresh_state', { contextOnly: true }, ctx);
+      expect(check.structuredContent).toEqual({ activeConversationId: id });
+    }
+    const status = await handleToolCall(store, 'git_status', { conversationId: 'one' }, { conversationId: 'two' });
+    expect(status.structuredContent).toMatchObject({ repo: { repoRoot: first }, activeConversationId: 'one' });
   });
 
-  it('lets a live project id from this call outrank the observation', () => {
-    // `ctx.projectId` was attached to this request; it is not the frozen kind.
-    const fn = SERVER.slice(SERVER.indexOf('export async function resolveTargetRepo'));
-    const body = fn.slice(0, 5200);
-    const liveAt = body.indexOf('        liveProjMapped,');
-    expect(liveAt, 'liveProjMapped must be a candidate').toBeGreaterThan(-1);
-    expect(liveAt).toBeLessThan(body.indexOf('        observedConvMapped,'));
-    expect(SERVER).toMatch(/ctx\.projectId\?\.trim\(\)/);
+  it('limits unknown and non-Git conversations to their own workspace', async () => {
+    const store = new PluginStore(tempDir());
+    const previous = await repo();
+    store.updateRuntime({ activeRepoRoot: previous, conversationIdForRepo: 'old' });
+    const ctx = { conversationId: 'new', skipRemoteLookup: true };
+    expect(await resolveTargetRepo(store, undefined, ctx)).toBeNull();
+    expect(await resolveTargetRepo(store, undefined, { ...ctx, conversationId: 'old', roots: [tempDir()] })).toBeNull();
+    expect(await resolveTargetRepo(store, previous, ctx)).toBe(previous);
   });
 
-  it('records where the session is even when that is not a repository', () => {
-    // Without this the panel cannot tell "the user left the project" from "no
-    // news", and keeps reporting the repository it was last shown.
-    expect(HOOK).toMatch(/activeWorkspacePath: usableDir \|\| null/);
-    expect(HOOK).toMatch(/activeRepoRoot: repoRoot \?\? \(candidateDir \? null : undefined\)/);
-    // Pairing: the observation records which conversation carried it, so a
-    // later cwd-less event cannot re-label it.
-    expect(HOOK).toMatch(/activeRepoConvId: repoRoot \? \(conversationId \?\? null\) : null/);
-    expect(STORE).toMatch(/observedNothing/);
-    expect(STORE).toMatch(/delete current\.activeRepoRoot/);
+  it('resolves an untracked conversation through its exact project and decodes file URIs', async () => {
+    const home = tempDir();
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('ANTIGRAVITY_LS_ADDRESS', '127.0.0.1:1234');
+    vi.stubEnv('ANTIGRAVITY_CSRF_TOKEN', 'test');
+    const root = path.join(home, '工作 区');
+    fs.mkdirSync(root);
+    await runGit(root, ['init', '-b', 'main']);
+    const dir = path.join(home, '.gemini/config/projects');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'p.json'), JSON.stringify({
+      id: 'p', projectResources: { resources: [{ gitFolder: { folderUri: pathToFileURL(root).href } }] },
+    }));
+    const request = vi.fn(async () => Response.json({ conversation: { id: 'untracked', metadata: { projectId: 'p' } } }));
+    vi.stubGlobal('fetch', request);
+    const store = new PluginStore(tempDir());
+    store.updateRuntime({ activeRepoRoot: null, conversationIdForRepo: 'untracked' });
+    expect(await resolveTargetRepo(store, undefined, { conversationId: 'untracked' })).toBe(root);
+    expect(request).toHaveBeenCalledWith(expect.stringContaining('/GetConversation'),
+      expect.objectContaining({ body: JSON.stringify({ conversationId: 'untracked' }) }));
+    expect(await resolveTargetRepo(store, undefined, extractContextFromMeta({ 'antigravity.google/project_id': 'p' }))).toBe(root);
   });
 
-  it('reports nothing rather than a remembered repository', () => {
-    expect(SERVER).toMatch(/const observedNoRepo =/);
-    expect(SERVER).toMatch(/observedNoRepo\s*\n?\s*\? \[\]/);
+  it.skipIf(!process.getBuiltinModule?.('node:sqlite'))('resolves desktop workspaces without a hook or LS credentials', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = tempDir();
+    vi.stubEnv('ANTIGRAVITY_APP_DATA_DIR', dir);
+    const db = new DatabaseSync(path.join(dir, 'conversation_summaries.db'));
+    const old = await repo();
+    const current = await repo();
+    try {
+      db.exec('CREATE TABLE conversation_summaries (conversation_id text, workspace_uris text, project_id text)');
+      const insert = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)');
+      insert.run('current', JSON.stringify([pathToFileURL(current).href]), 'project-c');
+      insert.run('multi', JSON.stringify([old, current]), 'project-m');
+      insert.run('empty', '[]', 'outside-of-project');
+    } finally {
+      db.close();
+    }
+    const store = new PluginStore(tempDir());
+    store.updateRuntime({ activeRepoRoot: old, projectId: 'sidecar', conversationIdForRepo: 'current' });
+    store.updateRuntime({ activeRepoRoot: current, conversationIdForRepo: 'multi' });
+    store.updateRuntime({ activeRepoRoot: null, conversationIdForRepo: 'unrelated', activeWorkspacePath: dir });
+    for (const id of ['multi', 'current', 'empty']) {
+      const ctx = extractContextFromMeta({ 'antigravity.google/conversation_id': id });
+      expect(await resolveTargetRepo(store, undefined, ctx)).toBe(id === 'empty' ? null : current);
+    }
+  });
+
+  it('uses user view time for the global panel even when another conversation was updated later', async () => {
+    const base = tempDir();
+    vi.stubEnv('ANTIGRAVITY_APP_DATA_DIR', base);
+    const dir = path.join(base, 'annotations');
+    fs.mkdirSync(dir);
+    const viewed = '00000000-0000-0000-0000-000000000001';
+    const edited = '00000000-0000-0000-0000-000000000002';
+    fs.writeFileSync(path.join(dir, viewed + '.pbtxt'), 'last_user_view_time:{seconds:100 nanos:123}');
+    fs.writeFileSync(path.join(dir, edited + '.pbtxt'), 'last_user_view_time: { seconds: 98 }');
+    expect(lastViewedConversationId()).toBe(viewed);
+    const store = new PluginStore(tempDir());
+    const check = async () => (await handleToolCall(store, 'app_refresh_state', { contextOnly: true }))
+      .structuredContent?.activeConversationId;
+    expect(await check()).toBe(viewed);
+    fs.writeFileSync(path.join(dir, edited + '.pbtxt'), 'last_user_view_time:{seconds:110}');
+    expect(await check()).toBe(edited);
   });
 
   it('shows which repository it followed, and why', () => {
