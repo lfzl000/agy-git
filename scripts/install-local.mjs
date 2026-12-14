@@ -21,12 +21,13 @@ const RUNTIME_ENTRIES = [
   'dist',
   'rules',
   'skills',
+  'sidecars',
 ];
 
 const useCopy = process.argv.includes('--copy');
 
 function ensureBuilt() {
-  const required = ['dist/server.mjs', 'dist/hook.mjs', 'dist/app.html'];
+  const required = ['dist/server.mjs', 'dist/hook.mjs', 'dist/app.html', 'dist/overview.mjs'];
   for (const rel of required) {
     if (!fs.existsSync(path.join(REPO_ROOT, rel))) {
       console.error(`缺少构建产物 ${rel}，请先运行 npm run build`);

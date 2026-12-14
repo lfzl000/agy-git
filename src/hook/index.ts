@@ -4,7 +4,9 @@ import {
   assertPathInsideRepo,
   findRepoRoot,
   getRepoStatus,
+  runGit,
 } from '../shared/git.js';
+import { observeLines } from '../shared/line-history.js';
 import { PluginStore, type RepoSnapshot, type SnapshotFileInfo } from '../shared/store.js';
 
 export interface HookToolCall {
@@ -34,9 +36,14 @@ const EXPLICIT_FILE_TOOLS = new Set([
   'multi_replace_file_content',
 ]);
 
-async function captureRepoSnapshot(repoRoot: string): Promise<RepoSnapshot> {
+async function captureRepoSnapshot(
+  repoRoot: string, prev: RepoSnapshot, owner = '', targets?: Set<string>,
+): Promise<RepoSnapshot> {
   const summary = await getRepoStatus(repoRoot);
-  const files: Record<string, SnapshotFileInfo> = {};
+  const head = summary.isInitialCommit ? '' : (await runGit(repoRoot, ['rev-parse', 'HEAD'])).stdout.trim();
+  const files: Record<string, SnapshotFileInfo> = Object.create(null);
+  let budget = 4 * 1024 * 1024;
+  const deadline = Date.now() + 2500;
 
   for (const entry of summary.files) {
     const absPath = path.join(repoRoot, entry.path);
@@ -54,9 +61,24 @@ async function captureRepoSnapshot(repoRoot: string): Promise<RepoSnapshot> {
       mtimeMs,
       size,
     };
+    const old = prev.files[entry.path];
+    const writer = !targets || targets.has(entry.path) ? owner : '';
+    if (old?.lines && old.mtimeMs === mtimeMs && old.size === size && !(writer && targets)) {
+      files[entry.path].lines = old.lines;
+    } else if (size >= 0 && size <= budget && Date.now() < deadline) {
+      budget -= size;
+      try {
+        files[entry.path].lines = await observeLines(
+          repoRoot, entry.path, entry.untracked, old?.lines, writer, !old && prev.head === head,
+        );
+      } catch {
+        // Unsupported/binary files retain file-level tracking only.
+      }
+    }
   }
 
   return {
+    head,
     updatedAt: new Date().toISOString(),
     files,
   };
@@ -162,7 +184,7 @@ export async function handleHookPayload(
       transcriptPath: payload.transcriptPath,
       firstUserInput: payload.lastUserInput,
     });
-    const snapshot = await captureRepoSnapshot(repoRoot);
+    const snapshot = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot));
     store.saveSnapshot(repoRoot, snapshot);
     return {};
   }
@@ -172,7 +194,7 @@ export async function handleHookPayload(
       lastUserInput: payload.lastUserInput,
       transcriptPath: payload.transcriptPath,
     });
-    const snapshot = await captureRepoSnapshot(repoRoot);
+    const snapshot = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot));
     store.saveSnapshot(repoRoot, snapshot);
     return {};
   }
@@ -199,14 +221,14 @@ export async function handleHookPayload(
           transcriptPath: payload.transcriptPath,
         });
       }
-      const nextSnap = await captureRepoSnapshot(repoRoot);
+      const nextSnap = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot), conversationId, new Set(relFiles));
       store.saveSnapshot(repoRoot, nextSnap);
       return {};
     }
 
     if (toolName === 'run_command' || toolName.includes('run_checks')) {
       const prevSnap = store.getSnapshot(repoRoot);
-      const currSnap = await captureRepoSnapshot(repoRoot);
+      const currSnap = await captureRepoSnapshot(repoRoot, prevSnap, conversationId);
       const changedFiles = diffSnapshots(prevSnap, currSnap);
       if (changedFiles.length > 0) {
         store.recordSessionFiles(repoRoot, conversationId, changedFiles, {

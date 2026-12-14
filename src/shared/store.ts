@@ -1,3 +1,4 @@
+import type { LineHistory } from './line-history.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,12 +14,14 @@ import type {
 } from './types.js';
 
 export interface SnapshotFileInfo {
+  lines?: LineHistory;
   status: string;
   mtimeMs: number;
   size: number;
 }
 
 export interface RepoSnapshot {
+  head?: string;
   updatedAt: string;
   files: Record<string, SnapshotFileInfo>;
 }
@@ -53,11 +56,11 @@ function readJsonSafe<T>(filePath: string, fallback: T): T {
   }
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+function writeJsonAtomic(filePath: string, data: unknown, mode?: number): void {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { mode, flag: 'wx' });
   fs.renameSync(tmpPath, filePath);
 }
 
@@ -189,19 +192,32 @@ export class PluginStore {
     return current;
   }
 
-  getPrefs(): UserPrefs {
-    return readJsonSafe<UserPrefs>(this.prefsPath(), {
+  private readSettings() {
+    return readJsonSafe<UserPrefs & { openaiApiKey?: string }>(this.prefsPath(), {
       includeSessionTrailer: true,
     });
   }
 
-  updatePrefs(patch: Partial<UserPrefs>): UserPrefs {
-    const next: UserPrefs = {
-      ...this.getPrefs(),
-      ...patch,
-    };
-    writeJsonAtomic(this.prefsPath(), next);
-    return next;
+  getPrefs(): UserPrefs {
+    const { openaiApiKey, ...prefs } = this.readSettings();
+    return { ...prefs, hasOpenaiKey: Boolean(openaiApiKey) };
+  }
+
+  getOpenaiKey(baseUrl: string): string | undefined {
+    const saved = this.readSettings();
+    return saved.openaiBaseUrl === baseUrl ? saved.openaiApiKey : undefined;
+  }
+
+  updatePrefs(patch: Partial<UserPrefs>, apiKey?: string): UserPrefs {
+    const saved = this.readSettings();
+    const next = { ...saved, ...patch };
+    delete next.hasOpenaiKey;
+    // Never transfer an existing key to a different endpoint.
+    if (apiKey !== undefined || next.openaiBaseUrl !== saved.openaiBaseUrl) {
+      next.openaiApiKey = apiKey?.trim() || undefined;
+    }
+    writeJsonAtomic(this.prefsPath(), next, 0o600);
+    return this.getPrefs();
   }
 
   getSessions(repoRoot: string): Record<string, SessionRecord> {
@@ -336,7 +352,7 @@ export class PluginStore {
   }
 
   saveSnapshot(repoRoot: string, snapshot: RepoSnapshot): void {
-    writeJsonAtomic(this.snapshotPath(repoRoot), snapshot);
+    writeJsonAtomic(this.snapshotPath(repoRoot), snapshot, 0o600);
   }
 
   // Conversation and panel tools can run in different server processes.

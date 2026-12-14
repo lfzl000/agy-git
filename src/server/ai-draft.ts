@@ -1,7 +1,10 @@
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { CommitRuleInfo } from '../shared/types.js';
+import { promisify } from 'node:util';
+import { chatCompletion, type ApiConfig } from './openai.js';
+import type { CommitRuleInfo, GenerationMode } from '../shared/types.js';
 
 export interface AiDraftRequest {
   repoRoot: string;
@@ -18,6 +21,10 @@ export interface AiDraftDeps {
   appDataDir?: string;
   geminiApiKey?: string;
   geminiModel?: string;
+  mode?: GenerationMode;
+  openai?: ApiConfig;
+  cliModel?: string;
+  cliPath?: string;
   pollIntervalMs?: number;
   maxWaitMs?: number;
 }
@@ -27,11 +34,10 @@ export type AiDraftResult =
       ok: true;
       message: string;
       model: string;
-      provider: 'antigravity-ls' | 'gemini-api';
+      provider: 'antigravity-ls' | 'gemini-api' | 'agy-cli' | 'openai';
     }
   | {
       ok: false;
-      needsBackgroundMessage: boolean;
       reason: string;
     };
 
@@ -260,7 +266,6 @@ async function generateViaAntigravityLs(
   } catch (err) {
     return {
       ok: false,
-      needsBackgroundMessage: true,
       reason: err instanceof Error ? err.message : String(err),
     };
   } finally {
@@ -327,21 +332,73 @@ async function generateViaGeminiApi(
   } catch (err) {
     return {
       ok: false,
-      needsBackgroundMessage: true,
       reason: err instanceof Error ? err.message : String(err),
     };
   }
 }
 
-/**
- * Generate a commit message silently in the background using the fastest available model,
- * without touching the active conversation chat canvas.
- */
+// Desktop MCP servers often have no ConversationService credentials. Run a
+// single print-mode turn outside the repo, with no desktop project or chat ID.
+async function generateViaCli(prompt: string, deps: AiDraftDeps): Promise<AiDraftResult> {
+  const cli = deps.cliPath ?? [
+    path.join(os.homedir(), '.gemini', 'bin', 'agy'),
+    path.join(os.homedir(), '.local', 'bin', 'agy'),
+  ].find((file) => fs.existsSync(file)) ?? 'agy';
+  const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agy-git-draft-'));
+  try {
+    const env: NodeJS.ProcessEnv = { ...process.env, PWD: cwd };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith('ANTIGRAVITY_')) delete env[key];
+    }
+    const run = promisify(execFile)(cli, [
+      ...(deps.cliModel ? ['--model', deps.cliModel] : []),
+      '--disable-slash-commands', '--input-format', 'stream-json',
+      '--output-format', 'stream-json', '--print-timeout', '40s', '--print', '',
+    ], { cwd, env, timeout: deps.maxWaitMs ?? DEFAULT_MAX_WAIT_MS, killSignal: 'SIGKILL' });
+    // Keep the diff out of process arguments. An early CLI exit can close
+    // stdin before the write completes; execFile reports that exit below.
+    run.child.stdin?.on('error', () => {}).end(
+      JSON.stringify({ event: 'user', message: { role: 'user', content: prompt } }) + '\n',
+    );
+    const { stdout } = await run;
+    for (const line of stdout.trim().split(/\r?\n/).reverse()) {
+      const { event, result } = JSON.parse(line);
+      if (event !== 'result') continue;
+      if (result?.status === 'SUCCESS' && typeof result.response === 'string') {
+        const message = cleanModelCommitOutput(result.response);
+        if (message) return { ok: true, message, model: deps.cliModel || 'agy CLI', provider: 'agy-cli' };
+      }
+      break;
+    }
+    return { ok: false, reason: 'agy CLI 未返回有效的提交信息' };
+  } catch (err) {
+    // CLI stderr may include request data. Never relay it to the panel.
+    const missing = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    return { ok: false, reason: missing ? '未找到 agy CLI' : 'agy CLI 生成失败或超时，请检查登录状态' };
+  } finally {
+    await fs.promises.rm(cwd, { recursive: true, force: true });
+  }
+}
+
+/** Generate a draft without sending any message to the active conversation. */
 export async function generateAiCommitDraft(
   req: AiDraftRequest,
   deps: AiDraftDeps = {},
 ): Promise<AiDraftResult> {
   const prompt = buildCommitPrompt(req);
+
+  if (deps.mode === 'session') return { ok: false, reason: '请从当前会话侧栏生成草稿' };
+  if (deps.mode === 'cli') return generateViaCli(prompt, deps);
+  if (deps.mode === 'openai') {
+    if (!deps.openai) return { ok: false, reason: '请先配置兼容 OpenAI 的 API' };
+    try {
+      const message = cleanModelCommitOutput(await chatCompletion(deps.openai, prompt, deps.maxWaitMs));
+      if (!message) throw new Error('API 返回的提交信息为空');
+      return { ok: true, message, model: deps.openai.model, provider: 'openai' };
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : 'API 请求失败' };
+    }
+  }
 
   const lsResult = await generateViaAntigravityLs(prompt, deps);
   if (lsResult?.ok) return lsResult;
@@ -349,14 +406,6 @@ export async function generateAiCommitDraft(
   const apiResult = await generateViaGeminiApi(prompt, deps);
   if (apiResult?.ok) return apiResult;
 
-  const reason =
-    apiResult?.reason ||
-    lsResult?.reason ||
-    'MCP Server 进程未注入 ANTIGRAVITY_LS_ADDRESS 或 GEMINI_API_KEY';
-
-  return {
-    ok: false,
-    needsBackgroundMessage: true,
-    reason,
-  };
+  // Do not retry a failed configured provider through a different CLI account.
+  return apiResult ?? lsResult ?? generateViaCli(prompt, deps);
 }

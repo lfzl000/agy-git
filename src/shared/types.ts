@@ -190,7 +190,18 @@ export interface ChangeStats {
   lastChangeAt?: string;
 }
 
-export interface UserPrefs {
+export const GENERATION_MODES = ['auto', 'session', 'cli', 'openai'] as const;
+export type GenerationMode = (typeof GENERATION_MODES)[number];
+
+export interface GenerationSettings {
+  generationMode?: GenerationMode;
+  cliModel?: string;
+  openaiBaseUrl?: string;
+  openaiModel?: string;
+}
+
+export interface UserPrefs extends GenerationSettings {
+  hasOpenaiKey?: boolean;
   lastSelectedRepo?: string;
   includeSessionTrailer: boolean;
   customCommitRules?: string;

@@ -57,6 +57,7 @@ export interface ChangesPageProps {
   commitMessage: string;
   selectedCount: number;
   stagedCount: number;
+  generationMode: Parameters<typeof CommitBox>[0]['generationMode'];
   commitModeLabel: string;
   commitRules: Parameters<typeof CommitBox>[0]['commitRules'];
   includeTrailer: boolean;
@@ -154,6 +155,7 @@ export function ChangesPage(props: ChangesPageProps) {
         onChangeMessage={props.onChangeMessage}
         selectedCount={props.selectedCount}
         stagedCount={props.stagedCount}
+        generationMode={props.generationMode}
         commitModeLabel={props.commitModeLabel}
         commitRules={props.commitRules}
         includeTrailer={props.includeTrailer}

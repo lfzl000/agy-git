@@ -24,6 +24,7 @@ const GIT_NETWORK_TIMEOUT_MS = 5 * 60_000;
 const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
 
 export interface GitExecOptions {
+  indexFile?: string;
   input?: string;
   maxBuffer?: number;
   /** Hard wall-clock limit. A hung network command (push without a terminal
@@ -109,6 +110,7 @@ export async function runGit(
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
         ...process.env,
+        ...(opts.indexFile && { GIT_INDEX_FILE: opts.indexFile, GIT_LITERAL_PATHSPECS: '1' }),
         GIT_TERMINAL_PROMPT: '0',
         LC_ALL: 'C',
       },
@@ -655,7 +657,7 @@ export async function discardFiles(
   }
 }
 
-function appendSessionTrailer(message: string, sessionTrailer?: string): string {
+export function appendSessionTrailer(message: string, sessionTrailer?: string): string {
   const trimmed = message.trim();
   if (!sessionTrailer || !sessionTrailer.trim()) {
     return trimmed;
@@ -1454,7 +1456,7 @@ function assertCommitHash(hash: string): string {
 }
 
 /** Refuse to rewrite history while the repository is parked mid-operation. */
-async function assertNoOperationInProgress(repoRoot: string): Promise<void> {
+export async function assertNoOperationInProgress(repoRoot: string): Promise<void> {
   const markers: Array<[string, string]> = [
     ['MERGE_HEAD', '合并'],
     ['REVERT_HEAD', '还原（revert）'],

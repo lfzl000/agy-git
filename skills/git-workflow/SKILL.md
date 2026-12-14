@@ -24,7 +24,7 @@ description: 使用 agy-git 执行基础 Git 操作、按项目 AGENTS.md 规范
    - 严格遵守 `AGENTS.md` 中规定的格式（如 Conventional Commits、Gitmoji、scope 约定）、语言（简体中文 / English）、首行长度与正文风格。
    - 若项目没有 `AGENTS.md`，默认使用 Conventional Commits（`<type>(<scope>): <subject>`）与当前会话语言。
 5. **写入草稿或执行提交**：
-   - **仅生成草稿 / 侧边栏“🤖 AI 生成”触发**：优先通过 `define_subagent`（`EnableMCPTools: true`, `EnableWriteTools: false`）+ `invoke_subagent(..., Model: "flash_lite")` 使用最快模型调用 `git_commit_context` 读取规范与 diff，再调用 `set_commit_draft` 将生成的 commit message 回填至侧边栏面板，告知用户可直接检查并点击提交（不直接执行 `git_commit`）。
+   - **仅生成草稿**：在对话中按用户要求输出提交信息或调用 `set_commit_draft` 回填草稿，不执行 `git_commit`。收到面板的「当前会话」生成请求时，将原始 `requestId` 和范围参数一并传给 `set_commit_draft`，由面板决定是否提交。
    - **用户明确要求提交**：调用 `git_commit`（传入 `message` 与精确的 `sessionId` 或 `files`）。`git_commit` 会在已有提交的仓库中使用 `git commit --only` 精准隔离提交，不会误把暂存区里其他无关文件一起提交。
 
 ## 2. 常见 Git 操作指引

@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { requestSessionDraft } from '../src/ui/generation.js';
+import { chatCompletion, normalizeApiUrl } from '../src/server/openai.js';
 import { cleanModelCommitOutput, generateAiCommitDraft } from '../src/server/ai-draft.js';
 import {
   LIVE_REPO_TTL_MS,
@@ -56,6 +58,66 @@ afterEach(async () => {
 });
 
 describe('background AI commit draft & repo resolution', () => {
+  it('uses the current conversation only when selected, with a shared cancellation guard', () => {
+    const app = fs.readFileSync(path.resolve('src/ui/App.tsx'), 'utf8');
+    expect(app).toMatch(/generationMode \?\? 'auto'/);
+    expect(app).toMatch(/if \(mode === 'session'\) \{[\s\S]*?requestSessionDraft[\s\S]*?app\.sendMessage/);
+    expect(app.match(/app\.sendMessage/g)).toHaveLength(1);
+    expect(app).toContain('onAiGenerate={() => void handleAiGenerate()}');
+    expect(app).toContain('if (!amend) void handleAiGenerate(true)');
+    const handler = app.slice(app.indexOf('const handleAiGenerate'), app.indexOf('const hasSessionAttribution'));
+    expect(handler).toMatch(/await callTool\('app_generate_ai_draft'[\s\S]*?if \(aiJobIdRef.current !== jobId\) return;/);
+    expect(handler).toMatch(/draft.requestId !== requestId[\s\S]*?return;[\s\S]*?await performCommit/);
+    expect(handler.slice(handler.indexOf('await handleFastDraft'))).not.toContain('performCommit');
+  });
+
+  it('uses a separate CLI turn with the prompt on stdin and discards partial results on failure', async () => {
+    const dir = createTempDir('agy-git-cli-');
+    const cliPath = path.join(dir, 'agy');
+    const capture = path.join(dir, 'input.json');
+    const request = {
+      repoRoot: dir, branch: 'main', files: ['sample.ts'], diff: '+private change',
+      commitRules: {
+        sourceFiles: [], rawExcerpt: '中文', detectedStyle: 'conventional' as const,
+        language: 'zh' as const, allowSessionTrailer: true, hints: [],
+      },
+    };
+    const deps = { cliPath, mode: 'cli' as const, cliModel: 'custom-cli', geminiApiKey: 'unused' };
+    fs.writeFileSync(cliPath, `#!/usr/bin/env node
+const fs = require('node:fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify({
+  input, args: process.argv.slice(2), cwd: process.cwd(), project: process.env.ANTIGRAVITY_PROJECT_ID
+}));
+console.log(JSON.stringify({event: 'step_update', response: 'partial'}));
+console.log(JSON.stringify({event: 'result', result: {
+  status: input.message.content.includes('+fail') ? 'ERROR' : 'SUCCESS',
+  response: 'feat: 后台生成'
+}}));
+`, { mode: 0o755 });
+
+    vi.stubEnv('ANTIGRAVITY_PROJECT_ID', 'desktop-project');
+    try {
+      const result = await generateAiCommitDraft(request, deps);
+      expect(result).toMatchObject({ ok: true, provider: 'agy-cli', message: 'feat: 后台生成' });
+      const { input, args, cwd, project } = JSON.parse(fs.readFileSync(capture, 'utf8'));
+      expect(input.event).toBe('user');
+      expect(input.message.content).toContain(request.diff);
+      expect(args).toContain('--print');
+      expect(args[args.indexOf('--model') + 1]).toBe('custom-cli');
+      expect(args).toContain('--disable-slash-commands');
+      expect(args.join(' ')).not.toMatch(/--continue|--conversation|--resume|private change/);
+      expect(project).toBeUndefined();
+      expect(cwd).not.toBe(dir);
+      expect(fs.existsSync(cwd)).toBe(false);
+      expect(await generateAiCommitDraft({ ...request, diff: '+fail' }, deps)).toMatchObject({ ok: false });
+      fs.unlinkSync(cliPath);
+      expect(await generateAiCommitDraft(request, deps)).toMatchObject({ ok: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('calls ConversationService with flash_lite, reads transcript, strips code fences, and deletes temp conversation', async () => {
     const appDataDir = createTempDir('agy-git-appdata-');
     const createdPayloads: Array<Record<string, unknown>> = [];
@@ -678,5 +740,115 @@ describe('panel request boundaries', () => {
     const panel = await handleToolCall(store, 'app_refresh_state', { repoPath });
     expect(panel.structuredContent?.projectRules).toMatchObject({source: 'project'});
     expect(store.getPrefs().commitRuleSource).toBe('default');
+  });
+});
+
+describe('commit generation settings', () => {
+  it('sends the exact scope and waits only for the matching session reply', async () => {
+    const scope = { repoPath: '/repo', files: ['a'], requestId: 'current', stagedOnly: true };
+    const send = vi.fn(async (_text: string) => ({}));
+    const read = vi.fn()
+      .mockResolvedValueOnce({ repo: { repoRoot: '/repo' }, draft: { requestId: 'old' } })
+      .mockResolvedValueOnce({ repo: { repoRoot: '/repo' }, draft: { requestId: 'current', message: 'done' } });
+    vi.useFakeTimers();
+    try {
+      const pending = requestSessionDraft(scope, send, read, () => false);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await pending).toMatchObject({ ok: true, draft: { message: 'done' } });
+      expect(send).toHaveBeenCalledOnce();
+      const prompt = send.mock.calls[0][0];
+      expect(prompt).toContain('"stagedOnly":true');
+      expect(prompt).toContain('requestId="current"');
+      expect(prompt).toContain('set_commit_draft');
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(requestSessionDraft(scope, send, read, () => true)).rejects.toThrow();
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('persists mode and model, keeps the secret out of responses and scopes it to one URL', async () => {
+    const store = new PluginStore(createTempDir('agy-prefs-'));
+    const call = (args: Record<string, unknown>) => handleToolCall(store, 'app_update_prefs', args);
+    const config = { generationMode: 'openai', openaiBaseUrl: 'https://example.com/v1', openaiModel: 'model' };
+    expect((await call({ generationMode: 'invalid' })).isError).toBe(true);
+    expect((await call({ ...config, openaiModel: ' ' })).isError).toBe(true);
+    const saved = await call({ ...config, openaiApiKey: 'secret-value' });
+    expect(JSON.stringify(saved)).not.toContain('secret-value');
+    expect(saved.structuredContent?.prefs).toMatchObject({ ...config, hasOpenaiKey: true });
+    expect(fs.statSync(path.join(store.dataDir, 'state.json')).mode & 0o777).toBe(0o600);
+    await call({ generationMode: 'session', includeSessionTrailer: false });
+    const reader = new PluginStore(store.dataDir);
+    expect(reader.getPrefs()).toMatchObject({ generationMode: 'session', includeSessionTrailer: false });
+    expect(reader.getOpenaiKey(config.openaiBaseUrl)).toBe('secret-value');
+    await call({ generationMode: 'cli', cliModel: 'm' });
+    expect(reader.getPrefs()).toMatchObject({ generationMode: 'cli', cliModel: 'm' });
+    await call(config);
+    expect(reader.getOpenaiKey(config.openaiBaseUrl)).toBe('secret-value');
+    await call({ ...config, openaiApiKey: '' });
+    expect(reader.getPrefs().hasOpenaiKey).toBe(false);
+    await call({ ...config, openaiApiKey: 'replacement' });
+    await call({ ...config, openaiBaseUrl: 'https://other.example/v1' });
+    expect(reader.getPrefs().hasOpenaiKey).toBe(false);
+    expect(reader.getOpenaiKey('https://other.example/v1')).toBeUndefined();
+  });
+
+  it('tests without a repo and sends only the staged scope to the configured Chat Completions endpoint', async () => {
+    const requests: Array<{ url?: string; auth?: string; model: string; prompt: string }> = [];
+    const server = http.createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const payload = JSON.parse(raw);
+      requests.push({ url: req.url, auth: req.headers.authorization, model: payload.model, prompt: payload.messages[0].content });
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'feat: 新增示例' } }] }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('missing port');
+    const base = 'http://127.0.0.1:' + addr.port + '/v1';
+    const config = { openaiBaseUrl: base + '/chat/completions/', openaiModel: 'demo' };
+    const store = new PluginStore(createTempDir('agy-api-'));
+    const call = (name: string, args: Record<string, unknown>) => handleToolCall(store, name, args);
+    const probe = await call('app_test_openai', config);
+    expect(probe.isError).toBeFalsy();
+    expect(store.getPrefs().generationMode).toBeUndefined();
+    expect(requests[0]).toEqual({ url: '/v1/chat/completions', auth: undefined, model: 'demo', prompt: 'Reply only OK.' });
+    await call('app_update_prefs', { ...config, generationMode: 'openai', openaiApiKey: 'test-key' });
+    const repoPath = await createTempRepo('agy-api-repo-');
+    fs.appendFileSync(path.join(repoPath, 'README.md'), 'staged-example\n');
+    await runGit(repoPath, ['add', 'README.md']);
+    fs.appendFileSync(path.join(repoPath, 'README.md'), 'private-unstaged\n');
+    const args = { repoPath, files: ['README.md'], requestId: 'draft', stagedOnly: true, generationMode: 'openai' };
+    const stale = await call('app_generate_ai_draft', { ...args, generationMode: 'auto' });
+    expect(stale.isError).toBe(true);
+    const result = await call('app_generate_ai_draft', args);
+    expect(result.structuredContent).toMatchObject({
+      ok: true, provider: 'openai', model: 'demo', draft: { requestId: 'draft', message: 'feat: 新增示例', stagedOnly: true },
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[1].auth).toBe('Bearer test-key');
+    expect(requests[1].prompt).toContain('staged-example');
+    expect(requests[1].prompt).not.toContain('private-unstaged');
+    expect(store.getDraft(repoPath)).toBeNull();
+    expect(JSON.stringify(await call('app_refresh_state', { repoPath }))).not.toContain('test-key');
+  });
+
+  it('rejects unsafe URLs, incomplete output and errors without reflecting provider secrets', async () => {
+    for (const url of ['http://example.com/v1', 'https://x:y@example.com', 'https://example.com/?key=abc', 'file:///tmp']) {
+      expect(() => normalizeApiUrl(url)).toThrow();
+    }
+    const config = { baseUrl: 'https://example.com/v1', model: 'demo' };
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('secret-value', { status: 401 }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ finish_reason: 'length', message: { content: 'partial' } }] })));
+    try {
+      await expect(chatCompletion(config, 'test')).rejects.toThrow(/^API 请求失败（HTTP 401），请检查密钥和权限$/);
+      await expect(chatCompletion(config, 'test')).rejects.toThrow(/完整/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

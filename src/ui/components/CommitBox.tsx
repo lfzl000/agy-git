@@ -1,6 +1,7 @@
 import { MoreActions } from './Controls';
 import React from 'react';
-import type { CommitRuleInfo } from '../../shared/types';
+import { generationLabels } from '../generation';
+import type { CommitRuleInfo, GenerationMode } from '../../shared/types';
 import { Icon, IconLabel } from './Icon';
 
 export interface CommitBoxProps {
@@ -12,6 +13,7 @@ export interface CommitBoxProps {
   onChangeMessage: (val: string) => void;
   selectedCount: number;
   stagedCount: number;
+  generationMode: GenerationMode;
   commitModeLabel: string;
   commitRules: CommitRuleInfo | null;
   includeTrailer: boolean;
@@ -47,6 +49,7 @@ export function CommitBox({
   onChangeMessage,
   selectedCount,
   stagedCount,
+  generationMode,
   commitModeLabel,
   commitRules,
   includeTrailer,
@@ -71,6 +74,7 @@ export function CommitBox({
   // The label states what a click will actually do, in that order of priority:
   // generating and committing is not the same action as committing text that is
   // already there, and neither is possible with nothing to commit.
+  const generator = generationLabels[generationMode];
   const primaryLabel = aiGenerating
     ? autoCommitting
       ? '生成并提交中…'
@@ -89,7 +93,7 @@ export function CommitBox({
     ? '请重新生成或编辑草稿以确认当前范围'
     : !canCommit
       ? '请先选择文件并解决冲突'
-      : commitModeLabel + (isMessageEmpty ? '，将先生成再提交' : '（⌘/Ctrl + Enter 提交）');
+      : commitModeLabel + (isMessageEmpty ? `，使用「${generator}」生成提交信息后自动提交` : '（⌘/Ctrl + Enter 提交）');
 
   return (
     <section className="commit-card">
@@ -204,7 +208,7 @@ export function CommitBox({
                 type="button"
                 className="btn btn-xs btn-ghost"
                 disabled={busy || aiGenerating || !count}
-                title="发送到当前会话并由最快模型 (flash_lite) 生成草稿并回填（不自动提交）"
+                title={`使用「${generator}」生成并回填草稿，不自动提交`}
                 onClick={onAiGenerate}
               >
                 <IconLabel name="sparkle">AI 生成</IconLabel>

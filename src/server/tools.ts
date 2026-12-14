@@ -33,8 +33,9 @@ import {
 } from '../shared/git.js';
 import { generateRuleBasedDraft, resolveCommitRules } from '../shared/commit-rules.js';
 import type { PluginStore } from '../shared/store.js';
-import { COMMIT_RULE_SOURCES, getCommitRuleSource } from '../shared/types.js';
+import { COMMIT_RULE_SOURCES, GENERATION_MODES, getCommitRuleSource } from '../shared/types.js';
 import type { CommitRuleInfo, PanelData, PanelTab, SessionChangeGroup, UserPrefs } from '../shared/types.js';
+import { chatCompletion, normalizeApiUrl } from './openai.js';
 import { generateAiCommitDraft } from './ai-draft.js';
 import { conversationWorkspace, lastViewedConversationId, projectFolders } from './workspace.js';
 import { fetchConversationTitle, fetchConversationInfo } from './conversation.js';
@@ -43,6 +44,8 @@ export const APP_URI = 'ui://agy-git/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
 
 export interface ToolRequestContext {
+  /** Prepared by the overview from its private index, never taken from MCP arguments. */
+  selectedDiff?: string;
   roots?: string[];
   metaWorkspacePaths?: string[];
   conversationId?: string;
@@ -64,6 +67,12 @@ export interface McpToolCallResponse {
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
+
+const apiFields = {
+  openaiBaseUrl: { type: 'string' },
+  openaiModel: { type: 'string' },
+  openaiApiKey: { type: 'string', description: '省略保留同一地址的已有密钥，空字符串清除。' },
+};
 
 export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
@@ -294,11 +303,13 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   },
   {
     name: 'app_generate_ai_draft',
-    title: '后台最快模型生成 Commit 草稿',
-    description: '供 MCP App UI 在后台静默调用最快模型结合 AGENTS.md 与 Diff 生成 commit 草稿并保存。',
+    title: '后台生成 Commit 草稿',
+    description: '供 MCP App UI 在后台按提交规则和选定范围的 Diff 生成 commit 草稿，不向当前会话发送消息。',
     inputSchema: {
       type: 'object',
       properties: {
+        generationMode: { type: 'string', enum: GENERATION_MODES },
+        openaiBaseUrl: { type: 'string' },
         requestId: { type: 'string', description: '面板提供的草稿请求编号，原样传入' },
         stagedOnly: { type: 'boolean', description: '仅使用暂存区快照' },
         repoPath: { type: 'string' },
@@ -529,9 +540,16 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
     _meta: { ui: { visibility: ['app'] } },
   },
   {
+    name: 'app_test_openai',
+    title: '测试 API 连接',
+    description: '用简短的测试消息检查模型是否可用，不读取仓库，也不保存设置。',
+    inputSchema: { type: 'object', properties: apiFields, required: ['openaiBaseUrl', 'openaiModel'] },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
     name: 'app_update_prefs',
     title: '更新用户偏好',
-    description: '供 MCP App UI 持久化溯源标记、最近仓库和自定义提交规则。',
+    description: '供 MCP App UI 持久化提交信息生成方式、溯源标记、最近仓库和自定义提交规则。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -540,6 +558,9 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
         lastSelectedRepo: { type: ['string', 'null'] },
         customCommitRules: { type: 'string', description: '全局提交规则内容。' },
         commitRuleSource: { type: 'string', enum: COMMIT_RULE_SOURCES },
+        generationMode: { type: 'string', enum: GENERATION_MODES },
+        cliModel: { type: 'string' },
+        ...apiFields,
       },
     },
     _meta: { ui: { visibility: ['app'] } },
@@ -859,8 +880,27 @@ export async function handleToolCall(
       };
     }
 
-    if (name === 'app_update_prefs') {
+    if (name === 'app_update_prefs' || name === 'app_test_openai') {
       const patch: Partial<UserPrefs> = {};
+      if (rawArgs.generationMode !== undefined) {
+        const mode = GENERATION_MODES.find((m) => m === rawArgs.generationMode);
+        if (!mode) throw new Error('无效的提交信息生成方式');
+        patch.generationMode = mode;
+      }
+      if (typeof rawArgs.cliModel === 'string') patch.cliModel = rawArgs.cliModel.trim() || undefined;
+      const apiKey = typeof rawArgs.openaiApiKey === 'string' ? rawArgs.openaiApiKey.trim() : undefined;
+      if (name === 'app_test_openai' || patch.generationMode === 'openai' || apiKey !== undefined ||
+          rawArgs.openaiBaseUrl !== undefined || rawArgs.openaiModel !== undefined) {
+        const baseUrl = normalizeApiUrl(typeof rawArgs.openaiBaseUrl === 'string' ? rawArgs.openaiBaseUrl.trim() : '');
+        const model = typeof rawArgs.openaiModel === 'string' ? rawArgs.openaiModel.trim() : '';
+        if (!model) throw new Error('请填写模型名称');
+        if (name === 'app_test_openai') {
+          await chatCompletion({ baseUrl, model, apiKey: apiKey ?? store.getOpenaiKey(baseUrl) }, 'Reply only OK.', 15_000);
+          return { content: [{ type: 'text', text: '模型连接成功' }] };
+        }
+        patch.openaiBaseUrl = baseUrl;
+        patch.openaiModel = model;
+      }
       let commitRules: CommitRuleInfo | null | undefined;
       if (typeof rawArgs.includeSessionTrailer === 'boolean') {
         patch.includeSessionTrailer = rawArgs.includeSessionTrailer;
@@ -890,7 +930,7 @@ export async function handleToolCall(
         }
         commitRules = source === 'project' && !repoRoot ? null : resolveCommitRules(repoRoot, files, nextPrefs);
       }
-      const prefs = store.updatePrefs(patch);
+      const prefs = store.updatePrefs(patch, apiKey);
       return {
         content: [{ type: 'text', text: '偏好已保存。' }],
         structuredContent: { prefs, ...(commitRules === undefined ? {} : { commitRules }) },
@@ -1074,8 +1114,14 @@ export async function handleToolCall(
         };
       }
 
-      const rules = resolveCommitRules(repoRoot, targetFiles, store.getPrefs());
-      const diff = await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024, rawArgs.stagedOnly === true);
+      const prefs = store.getPrefs();
+      const mode = prefs.generationMode ?? 'auto';
+      if ((rawArgs.generationMode !== undefined && rawArgs.generationMode !== mode) ||
+          (mode === 'openai' && rawArgs.openaiBaseUrl !== undefined && rawArgs.openaiBaseUrl !== prefs.openaiBaseUrl)) {
+        throw new Error('生成设置已在其他面板更改，请刷新后重试');
+      }
+      const rules = resolveCommitRules(repoRoot, targetFiles, prefs);
+      const diff = ctx.selectedDiff ?? await getFilesCombinedDiff(repoRoot, targetFiles, 14 * 1024, rawArgs.stagedOnly === true);
       const aiRes = await generateAiCommitDraft({
         repoRoot,
         branch: status.branch,
@@ -1083,6 +1129,14 @@ export async function handleToolCall(
         commitRules: rules,
         diff,
         sessionTitle: targetGroup && !targetGroup.isUnassigned ? targetGroup.title : undefined,
+      }, {
+        mode,
+        cliModel: mode === 'cli' ? prefs.cliModel : undefined,
+        openai: mode === 'openai' && prefs.openaiBaseUrl && prefs.openaiModel ? {
+          baseUrl: prefs.openaiBaseUrl,
+          model: prefs.openaiModel,
+          apiKey: store.getOpenaiKey(prefs.openaiBaseUrl),
+        } : undefined,
       });
 
       if (aiRes.ok) {
@@ -1111,7 +1165,6 @@ export async function handleToolCall(
         content: [{ type: 'text', text: aiRes.reason }],
         structuredContent: {
           ok: false,
-          needsBackgroundMessage: aiRes.needsBackgroundMessage,
           reason: aiRes.reason,
           repoRoot,
           targetFiles,

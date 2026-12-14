@@ -21,6 +21,7 @@
     "src/shared/**/*.ts",
     "src/server/**/*.ts",
     "src/hook/**/*.ts",
+    "src/overview/**/*.ts",
     "scripts/**/*.d.mts"
   ]
 }

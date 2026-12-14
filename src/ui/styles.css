@@ -1544,6 +1544,38 @@ body,
   color: var(--text-primary);
 }
 
+.generation-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 4px;
+  padding: 0 0 14px;
+  border: 0;
+  border-bottom: 1px solid var(--border-primary);
+}
+
+.generation-settings legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+
+.generation-settings .history-select {
+  max-width: none;
+  width: 100%;
+  height: 28px;
+}
+
+.generation-settings .btn-sm {
+  justify-self: start;
+}
+
+.settings-key {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
 .settings-rule-sources {
   display: flex;
   flex-wrap: wrap;

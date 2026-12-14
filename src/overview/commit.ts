@@ -1,0 +1,118 @@
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { projectLines } from '../shared/line-history.js';
+import { prepareSelection, type Selection } from './selection.js';
+import { assertNoOperationInProgress, assertPathInsideRepo, commitFiles, getRepoStatus, runGit } from '../shared/git.js';
+import { resolveCommitRules } from '../shared/commit-rules.js';
+import type { PluginStore } from '../shared/store.js';
+import type { CommitDraft } from '../shared/types.js';
+import { handleToolCall, resolveTargetRepo } from '../server/tools.js';
+
+const busy = new Set<string>();
+
+async function scope(store: PluginStore, repo: string, conversationId: string) {
+  const status = await getRepoStatus(repo);
+  if (status.hasConflicts) throw new Error('请先解决合并冲突');
+  if (status.isDetached) throw new Error('HEAD 已游离，请先切换到分支');
+  const groups = await store.buildSessionGroups(repo, status.files, conversationId);
+  const entries = groups.find(group => group.isCurrent)?.files;
+  if (!entries?.length) throw new Error('本会话暂无可提交的改动');
+  const selection: Selection = new Map();
+  const snapshot = store.getSnapshot(repo);
+  const files: string[] = [];
+  for (const file of entries) {
+    const history = snapshot.files[file.path]?.lines;
+    const shared = file.sharedWith.length > 0;
+    if (history?.conflict) throw new Error(`${file.path} 有重叠编辑，请在 Git 面板确认`);
+    if (shared && !history?.tags) throw new Error(`共用文件 ${file.path} 缺少逐行记录，请在 Git 面板确认`);
+    if (file.origPath || (file.staged && file.unstaged)) {
+      throw new Error('有重命名或部分暂存的文件，请在 Git 面板确认范围');
+    }
+    if (history?.tags && (shared || history.tags.some(tag => tag !== '=' && tag.slice(1) !== conversationId))) {
+      const part = await projectLines(repo, file.path, file.untracked, history, conversationId);
+      if (!part.changed) continue;
+      selection.set(file.path, part);
+    }
+    files.push(file.path);
+  }
+  if (!files.length) throw new Error('本会话暂无可提交的改动');
+  if (status.isInitialCommit && groups.some(group => !group.isCurrent && group.files.some(file => file.staged))) {
+    throw new Error('首次提交含其他暂存文件，请在 Git 面板确认范围');
+  }
+
+  // The prompt's diff is truncated. Check every target, including binary and
+  // untracked files, for edits while the model was running.
+  const head = status.isInitialCommit ? null : (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+  const stamps = entries.map(file => {
+    const { absPath } = assertPathInsideRepo(repo, file.path);
+    const stat = fs.lstatSync(absPath, { bigint: true, throwIfNoEntry: false });
+    if (stat && !stat.isFile()) throw new Error('特殊文件请在 Git 面板确认范围');
+    return [file.path, file.indexStatus, file.workTreeStatus, stat?.ctimeNs.toString(), stat?.size.toString()];
+  });
+  return {
+    branch: status.branch,
+    files, head, selection,
+    staged: new Set(entries.filter(file => file.staged).map(file => file.path)),
+    key: JSON.stringify([head, status.branch, stamps, files, [...selection]]),
+  };
+}
+
+export async function commitConversation(
+  store: PluginStore,
+  conversationId: string,
+  progress: (text: string) => void,
+  stillCurrent: () => Promise<boolean>,
+) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) throw new Error('无法识别当前会话');
+  const ctx = { conversationId, skipRemoteLookup: true };
+  const repo = await resolveTargetRepo(store, undefined, ctx);
+  if (!repo) throw new Error('未找到本会话的 Git 仓库');
+  if (busy.has(repo)) throw new Error('此仓库正在生成或提交，请稍候');
+  busy.add(repo);
+  let tempDir: string | undefined;
+  try {
+    const { files, branch, key, head, selection, staged } = await scope(store, repo, conversationId);
+    const prefs = store.getPrefs();
+    if (prefs.generationMode === 'session') {
+      throw new Error('概览需要后台生成，请在 Git 设置中选择「自动选择」或指定后台模型');
+    }
+    progress(`${branch} · 正在为 ${files.length} 个文件生成提交信息…`);
+    let prepared;
+    if (selection.size) {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-git-index-'));
+      prepared = await prepareSelection(repo, head, files, selection, path.join(tempDir, 'index'));
+    }
+    const requestId = randomUUID();
+    // A request ID keeps this transient result out of the full panel's draft.
+    const result = await handleToolCall(store, 'app_generate_ai_draft', {
+      repoPath: repo, sessionId: conversationId, files, requestId,
+      generationMode: prefs.generationMode ?? 'auto', openaiBaseUrl: prefs.openaiBaseUrl,
+    }, { ...ctx, selectedDiff: prepared?.diff });
+    const draft = result.structuredContent?.draft as CommitDraft | undefined;
+    if (!result.structuredContent?.ok || !draft?.message.trim() || draft.requestId !== requestId) {
+      throw new Error(result.content[0]?.text || '生成失败，请重试');
+    }
+    if (await resolveTargetRepo(store, undefined, ctx) !== repo ||
+        (await scope(store, repo, conversationId)).key !== key || !(await stillCurrent())) {
+      throw new Error('会话或改动已变化，已取消提交');
+    }
+    progress(`${branch} · 正在提交 ${files.length} 个文件…`);
+    const rules = resolveCommitRules(repo, files, prefs);
+    const trailer = prefs.includeSessionTrailer && rules.allowSessionTrailer ? conversationId : undefined;
+    if (prepared) {
+      await assertNoOperationInProgress(repo);
+      return await prepared.commit(store, draft.message, trailer, staged);
+    }
+    const committed = await commitFiles(repo, { files, message: draft.message, sessionTrailer: trailer });
+    const snapshot = store.getSnapshot(repo);
+    for (const file of files) delete snapshot.files[file];
+    snapshot.head = committed.hash;
+    store.saveSnapshot(repo, snapshot);
+    return committed;
+  } finally {
+    busy.delete(repo);
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}

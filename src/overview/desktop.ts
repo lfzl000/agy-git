@@ -1,0 +1,106 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { installButton, type Feedback } from './button.js';
+import { commitConversation } from './commit.js';
+import { PluginStore } from '../shared/store.js';
+
+interface Target { type: string; title: string; url: string; id: string }
+
+export function isConversationWindow(target: Target) {
+  return target.type === 'page' && /(?:^| )Antigravity$/.test(target.title) &&
+    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/c\/[a-zA-Z0-9_-]+(?:[/?#]|$)/.test(target.url) &&
+    /^[a-f0-9]+$/i.test(target.id);
+}
+
+// One connection per desktop window. No listener, HTTP server or privileged
+// page binding. All evaluations are confined to the main frame's isolated world.
+async function attach(socket: WebSocket, store: PluginStore) {
+  let seq = 0;
+  const pending = new Map<number, (message: { result?: unknown; error?: unknown }) => void>();
+  socket.onmessage = event => {
+    const message = JSON.parse(String(event.data));
+    pending.get(message.id)?.(message);
+  };
+  function call<T>(method: string, params: object = {}): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const id = ++seq;
+      const timer = setTimeout(() => reject(new Error('桌面窗口响应超时')), 5000);
+      pending.set(id, message => {
+        clearTimeout(timer);
+        pending.delete(id);
+        if (message.error) reject(new Error(method + ' 失败'));
+        else resolve(message.result as T);
+      });
+      socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  const { frameTree } = await call<{ frameTree: { frame: { id: string } } }>('Page.getFrameTree');
+  const { executionContextId } = await call<{ executionContextId: number }>('Page.createIsolatedWorld', {
+    frameId: frameTree.frame.id, worldName: 'agy-git-overview',
+  });
+  async function evaluate(expression: string) {
+    const reply = await call<{ result: { value?: string }; exceptionDetails?: unknown }>('Runtime.evaluate', {
+      expression, contextId: executionContextId, returnByValue: true,
+    });
+    if (reply.exceptionDetails) throw new Error('概览按钮加载失败');
+    return reply.result.value;
+  }
+  await evaluate(`globalThis.agyGit = (${installButton.toString()})(); void 0`);
+  let feedback: Feedback | undefined;
+  let hideAt = 0;
+  async function run(id: string) {
+    const progress = (text: string) => { feedback = { id, state: 'busy', text }; };
+    progress('正在检查改动…');
+    try {
+      const result = await commitConversation(store, id, progress,
+        async () => await evaluate('agyGit.pending()') === id);
+      feedback = { id, state: 'success', text: `已提交 ${result.shortHash} · ${result.subject}` };
+    } catch (error) {
+      const text = error instanceof Error ? error.message : '提交失败';
+      feedback = { id, state: 'error', text: text.slice(0, 240) };
+    }
+    hideAt = Date.now() + 15000;
+  }
+  while (socket.readyState === WebSocket.OPEN) {
+    if (feedback?.state !== 'busy' && Date.now() > hideAt) feedback = undefined;
+    const id = await evaluate(`agyGit.tick(${JSON.stringify(feedback)})`);
+    if (id && feedback?.state !== 'busy') void run(id);
+    await delay(600);
+  }
+}
+
+export async function startDesktop() {
+  const home = os.homedir();
+  const base = process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+    : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || path.join(home, '.config');
+  const userData = process.env.ANTIGRAVITY_USER_DATA_DIR || path.join(base || home, 'Antigravity');
+  const appData = process.env.ANTIGRAVITY_APP_DATA_DIR ||= path.join(home, '.gemini', 'antigravity');
+  const store = new PluginStore(process.env.AGY_GIT_DATA_DIR || process.env.PLUGIN_DATA || path.join(appData, 'plugin_data', 'agy-git'));
+  const connected = new Set<string>();
+  for (;;) {
+    try {
+      const port = Number((await fs.readFile(path.join(userData, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('无效端口');
+      const host = '127.0.0.1:' + port;
+      const response = await fetch('http://' + host + '/json/list', { redirect: 'error', signal: AbortSignal.timeout(3000) });
+      const targets = await response.json() as Target[];
+      for (const target of targets.filter(isConversationWindow)) {
+        if (connected.has(target.id)) continue;
+        const socket = new WebSocket('ws://' + host + '/devtools/page/' + target.id);
+        connected.add(target.id);
+        socket.onclose = () => connected.delete(target.id);
+        socket.onopen = () => {
+          void attach(socket, store).catch(error => {
+            console.warn('[agy-git] 概览断开', error.message);
+            socket.close();
+          });
+        };
+      }
+    } catch {
+      // No desktop or no existing debugging port. Never start or relaunch it.
+    }
+    await delay(5000);
+  }
+}
