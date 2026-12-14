@@ -118,7 +118,7 @@ console.log(JSON.stringify({event: 'result', result: {
     }
   });
 
-  it('calls ConversationService with flash_lite, reads transcript, strips code fences, and deletes temp conversation', async () => {
+  it.each(['direct', 'wrapped'])('reads a %s GetConversation response and deletes the draft session', async (shape) => {
     const appDataDir = createTempDir('agy-git-appdata-');
     const createdPayloads: Array<Record<string, unknown>> = [];
     const deletedIds: string[] = [];
@@ -153,14 +153,8 @@ console.log(JSON.stringify({event: 'result', result: {
         }
 
         if (req.url?.endsWith('/GetConversation')) {
-          res.end(
-            JSON.stringify({
-              conversation: {
-                id: convId,
-                state: { runState: 'RUN_STATE_IDLE' },
-              },
-            }),
-          );
+          const conversation = { id: convId, state: { runState: 'RUN_STATE_IDLE' } };
+          res.end(JSON.stringify(shape === 'direct' ? conversation : { conversation }));
           return;
         }
 
@@ -216,7 +210,11 @@ console.log(JSON.stringify({event: 'result', result: {
     expect(deletedIds).toEqual([convId]);
   });
 
-  it('always deletes temp conversation in finally even when generation times out', async () => {
+  it.each([
+    ['RUN_STATE_RUNNING', '后台模型生成超时'],
+    ['RUN_STATE_CANCELLING', '后台生成已取消'],
+    ['UNKNOWN_STATE', '无法识别后台会话状态'],
+  ])('reports %s without using an unfinished draft and deletes the temp session', async (runState, reason) => {
     const appDataDir = createTempDir('agy-git-appdata-timeout-');
     const deletedIds: string[] = [];
     const convId = 'temp-bg-conv-timeout';
@@ -238,7 +236,7 @@ console.log(JSON.stringify({event: 'result', result: {
         if (req.url?.endsWith('/GetConversation')) {
           res.end(
             JSON.stringify({
-              conversation: { id: convId, state: { runState: 'RUN_STATE_RUNNING' } },
+              conversation: { id: convId, state: { runState } },
             }),
           );
           return;
@@ -278,11 +276,12 @@ console.log(JSON.stringify({event: 'result', result: {
         csrfToken: 'test-token',
         appDataDir,
         pollIntervalMs: 10,
-        maxWaitMs: 60,
+        maxWaitMs: 150,
+        geminiApiKey: '',
       },
     );
 
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({ ok: false, reason: expect.stringContaining(reason) });
     expect(deletedIds).toEqual([convId]);
     expect(cleanModelCommitOutput('Commit message:\n\n```text\nfix: demo\n```')).toBe('fix: demo');
   });

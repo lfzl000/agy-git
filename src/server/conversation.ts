@@ -2,7 +2,12 @@ interface Conversation {
   id?: string;
   metadata?: { projectId?: string };
   annotations?: { title?: string };
-  state?: { summary?: string };
+  state?: { summary?: string; runState?: string };
+}
+
+// GetConversation can return the conversation directly or in an envelope.
+export function unwrapConversation(response: Conversation & { conversation?: Conversation }): Conversation {
+  return response.conversation ?? response;
 }
 
 interface ConversationInfo {
@@ -41,7 +46,7 @@ export async function fetchConversationInfo(conversationId: string): Promise<Con
 
     if (!res.ok) return {};
     const json = (await res.json()) as Conversation & { conversation?: Conversation };
-    const conv = json.conversation ?? json;
+    const conv = unwrapConversation(json);
     if (conv.id && conv.id !== conversationId) return {};
     const info = {
       title: conv.annotations?.title?.trim() || conv.state?.summary?.trim() || undefined,
