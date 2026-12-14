@@ -12,14 +12,14 @@ interface SettingsPageProps {
   prefs: UserPrefs;
   commitRules: CommitRuleInfo | null;
   busy: boolean;
+  onSaveError: (message: string) => void;
   onSaveCommitRules: (source: CommitRuleSource, rules?: string) => Promise<void>;
 }
 
-export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: SettingsPageProps) {
+export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules, onSaveError }: SettingsPageProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [draftSource, setDraftSource] = useState<CommitRuleSource | null>(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
   const savedSource = getCommitRuleSource(prefs);
   const source = draftSource ?? savedSource;
   const customCommitRules = prefs.customCommitRules ?? '';
@@ -38,13 +38,12 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
     event.preventDefault();
     if (!changed || needsGlobalRules || saving || busy) return;
     setSaving(true);
-    setError('');
     try {
       await onSaveCommitRules(source, rulesChanged ? value.trim() : undefined);
       setDraft(null);
       setDraftSource(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      onSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -64,7 +63,6 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
                 checked={source === option}
                 onChange={() => {
                   setDraftSource(option);
-                  setError('');
                 }}
               />
               {sourceLabels[option]}
@@ -95,11 +93,6 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
             {source === 'default' ? DEFAULT_COMMIT_RULES_TEXT : projectPreview}
           </div>
         )}
-        {error && (
-          <div className="overlay__error" role="alert">
-            {error}
-          </div>
-        )}
         <div className="settings-actions">
           {changed && (
             <button
@@ -109,7 +102,6 @@ export function SettingsPage({ prefs, commitRules, busy, onSaveCommitRules }: Se
               onClick={() => {
                 setDraft(null);
                 setDraftSource(null);
-                setError('');
               }}
             >
               撤销未保存修改

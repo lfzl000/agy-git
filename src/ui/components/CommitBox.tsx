@@ -143,11 +143,6 @@ export function CommitBox({
       </div>
       {!collapsed && (
         <>
-          {staleDraft && (
-            <div className="notice notice-warn" role="alert">
-              范围已变化，请重新生成或编辑草稿后提交。
-            </div>
-          )}
           <textarea
             className="commit-textarea"
             placeholder="提交信息（⌘Enter 提交，留空自动生成）"

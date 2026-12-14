@@ -59,6 +59,28 @@ interface ToastState {
   text: string;
 }
 
+function FloatingNotice({ type, text, onClose }: {
+  type: ToastState['type'] | 'warn';
+  text: string;
+  onClose?: () => void;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  if (dismissed) return null;
+  return (
+    <div className={`toast ${type}`}>
+      <span role={type === 'error' || type === 'warn' ? 'alert' : 'status'}>{text}</span>
+      <button
+        type="button"
+        className="btn btn-xs btn-ghost"
+        onClick={onClose ?? (() => setDismissed(true))}
+        aria-label="关闭提示"
+      >
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}
+
 interface DiffDrawerState {
   title: string;
   filePath?: string;
@@ -1503,8 +1525,11 @@ export default function App() {
   const repo = panelData?.repo;
   const emptyDiffHint = mode === 'stacked' ? '点击上方文件查看差异' : '点击左侧文件查看差异';
 
-  // Repository-state notices live inside `ChangesPage` (they describe the work
-  // tree, not the history); the overview has nothing to do with them.
+  const repoWarning = repo?.hasConflicts
+    ? '请先在编辑器里解决合并冲突并暂存，再提交。'
+    : repo?.isDetached
+      ? '当前处于游离 HEAD。要保留提交，请先新建分支。'
+      : null;
   const lastCommitAt = panelData?.logs?.[0]?.date;
 
   const tabBody = repo && (
@@ -1642,20 +1667,15 @@ export default function App() {
         ))}
       </nav>
 
-      {toast && (
-        <div className={`toast ${toast.type}`} role="status">
-          <span>{toast.text}</span>
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            onClick={() => setToast(null)}
-            style={{ color: 'inherit' }}
-            aria-label="关闭提示"
-          >
-            <Icon name="close" />
-          </button>
-        </div>
-      )}
+      <div className="toast-layer">
+        {toast && <FloatingNotice {...toast} onClose={() => setToast(null)} />}
+        {activeTab === 'changes' && repoWarning && (
+          <FloatingNotice key={`${currentRepoRoot}:${repoWarning}`} type="warn" text={repoWarning} />
+        )}
+        {activeTab === 'changes' && staleDraft && (
+          <FloatingNotice key={currentRepoRoot} type="warn" text="范围已变化，请重新生成或编辑草稿后提交。" />
+        )}
+      </div>
 
       <main
         className={`main-body main-body--${mode}${
@@ -1672,6 +1692,7 @@ export default function App() {
               }
               busy={locked}
               onSaveCommitRules={handleSaveCommitRules}
+              onSaveError={(message) => showToast('error', message)}
             />
           </div>
         )}

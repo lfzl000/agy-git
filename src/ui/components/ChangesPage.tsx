@@ -27,8 +27,6 @@ export interface ChangesPageProps {
   mode: PanelMode;
   repo: {
     files: GitFileEntry[];
-    hasConflicts: boolean;
-    isDetached: boolean;
     isInitialCommit: boolean;
   };
   stats: ChangeStats | undefined;
@@ -99,25 +97,8 @@ export interface ChangesPageProps {
 export function ChangesPage(props: ChangesPageProps) {
   const { mode, repo, stats, lastCommitAt } = props;
 
-  const notices = (repo.hasConflicts || repo.isDetached) && (
-    <>
-      {repo.hasConflicts && (
-        <div className="notice notice-warn" role="status">
-          <span>当前仓库处于合并冲突状态。请先在编辑器里解决冲突并暂存，再提交；暂不支持在面板内解决冲突。</span>
-        </div>
-      )}
-      {repo.isDetached && !repo.hasConflicts && (
-        <div className="notice notice-warn" role="status">
-          <span>当前处于游离 HEAD（detached HEAD），提交不会落到任何分支。需要保留改动时请先新建分支。</span>
-        </div>
-      )}
-    </>
-  );
-
   return (
     <div className="changes-page" data-layout={mode}>
-      {notices}
-
       <ChangeStatsBar files={repo.files} stats={stats} lastCommitAt={lastCommitAt}>
         <ChangeToolbar
           busy={props.busy}
