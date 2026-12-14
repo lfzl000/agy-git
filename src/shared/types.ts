@@ -212,8 +212,45 @@ export interface UserPrefs extends GenerationSettings {
   hasOpenaiKey?: boolean;
   lastSelectedRepo?: string;
   includeSessionTrailer: boolean;
+  autoUpdate?: boolean;
   customCommitRules?: string;
   commitRuleSource?: CommitRuleSource;
+}
+
+export function isAutoUpdateEnabled(prefs: Pick<UserPrefs, 'autoUpdate'>): boolean {
+  return prefs.autoUpdate !== false;
+}
+
+export type UpdateInstallMode = 'git' | 'copy';
+export type UpdateSourceKind = 'release' | 'branch';
+export type UpdateStatusKind = 'idle' | 'up-to-date' | 'available' | 'updated' | 'error';
+export type UpdateSkipReason =
+  | 'dirty_worktree'
+  | 'non_default_branch'
+  | 'diverged'
+  | 'detached_head'
+  | 'no_download_source';
+
+export interface UpdateInfo {
+  status: UpdateStatusKind;
+  installMode: UpdateInstallMode;
+  currentVersion: string;
+  currentCommit?: string;
+  latestVersion?: string;
+  latestCommit?: string;
+  source?: UpdateSourceKind;
+  behindCount?: number;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  publishedAt?: string;
+  checkedAt?: string;
+  updatedAt?: string;
+  /** True after files were updated on disk until the MCP server restarts. */
+  restartRequired?: boolean;
+  /** Set when an update is available but automatic apply cannot proceed safely. */
+  skipReason?: UpdateSkipReason;
+  canAutoUpdate?: boolean;
+  message?: string;
 }
 
 export function getCommitRuleSource(prefs: UserPrefs): CommitRuleSource {
@@ -287,6 +324,8 @@ export interface PanelData {
   tags: RepoTag[];
   /** Optional so a panel built against an older server still renders. */
   stats?: ChangeStats;
+  /** Cached plugin update status, populated without blocking panel load. */
+  update?: UpdateInfo;
   prefs: UserPrefs;
   initialTab?: PanelTab;
   error?: string;

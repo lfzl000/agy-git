@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -63,6 +64,26 @@ function copyRuntimeFiles() {
       fs.chmodSync(binPath, 0o755);
     }
   }
+  const pluginManifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'plugin.json'), 'utf8'));
+  let commit;
+  try {
+    commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
+  } catch {
+    commit = undefined;
+  }
+  fs.writeFileSync(
+    path.join(TARGET_DIR, '.install-meta.json'),
+    JSON.stringify(
+      {
+        version: pluginManifest.version ?? '0.1.0',
+        ...(commit ? { commit } : {}),
+        installedAt: new Date().toISOString(),
+        installMode: 'copy',
+      },
+      null,
+      2,
+    ),
+  );
 }
 
 ensureBuilt();

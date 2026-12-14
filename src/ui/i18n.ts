@@ -5,6 +5,8 @@ import {
   type GenerationMode,
   type ResetMode,
   type UiLocale,
+  type UpdateInstallMode,
+  type UpdateSkipReason,
 } from '../shared/types';
 
 export const LOCALE_STORAGE_KEY = 'agy-git.locale';
@@ -386,6 +388,51 @@ const zh = {
     discardUnsaved: '撤销未保存修改',
     saving: '保存中…',
     save: '保存',
+  },
+  update: {
+    legend: '插件更新',
+    currentVersion: (version: string, commit?: string) =>
+      commit ? `当前版本：v${version} (${commit})` : `当前版本：v${version}`,
+    installModeLabels: {
+      git: 'Git 源码安装',
+      copy: '独立复制安装',
+    } as Record<UpdateInstallMode, string>,
+    autoUpdateLabel: '自动检查并更新插件',
+    autoUpdateNote:
+      '打开面板时每 6 小时静默检查一次；仅当安装目录干净且位于默认分支时自动拉取并构建，绝不覆盖未提交改动。',
+    checkNow: '检查更新',
+    checking: '正在检查…',
+    updateNow: '立即更新',
+    updating: '正在更新…',
+    restartNow: '重启服务',
+    restarting: '正在重启…',
+    openSettings: '查看设置',
+    statusIdle: '尚未检查更新',
+    statusUpToDate: '已是最新版本',
+    statusAvailableRelease: (version: string) => `发现新版本 v${version}`,
+    statusAvailableBranch: (commit: string, behind?: number) =>
+      behind && behind > 0 ? `远端有 ${behind} 个新提交 (${commit})` : `发现远端更新 (${commit})`,
+    statusUpdated: (version: string, commit?: string) =>
+      commit
+        ? `已更新至 v${version} (${commit})，重启服务或重新打开面板后生效。`
+        : `已更新至 v${version}，重启服务或重新打开面板后生效。`,
+    statusError: (msg: string) => `检查或更新失败：${msg}`,
+    lastChecked: (rel: string) => `上次检查：${rel}`,
+    skipReasons: {
+      dirty_worktree: '插件目录存在未提交改动，已跳过自动更新',
+      non_default_branch: '插件仓库当前不在默认分支，已跳过自动更新',
+      diverged: '插件仓库存在未推送的本地提交，已跳过自动更新',
+      detached_head: '插件仓库处于游离 HEAD，已跳过自动更新',
+      no_download_source: '未找到可用的安全下载地址',
+    } as Record<UpdateSkipReason, string>,
+    toastUpToDate: '当前已是最新版本',
+    toastAvailable: (target: string) => `发现新版本：${target}`,
+    toastUpdated: (target: string) => `已更新至 ${target}，点击「重启服务」或重新打开面板后生效`,
+    toastRestarting: '插件服务正在重启，请重新打开面板加载新版本',
+    toastAutoUpdateEnabled: '已开启自动更新',
+    toastAutoUpdateDisabled: '已关闭自动更新',
+    bannerAvailable: (target: string) => `发现插件更新 ${target}`,
+    bannerRestart: (target: string) => `插件已更新至 ${target}，重启服务后生效`,
   },
   split: {
     rowLabel: '调整列表与差异的宽度比例',
@@ -781,6 +828,53 @@ const en: Messages = {
     discardUnsaved: 'Discard Changes',
     saving: 'Saving…',
     save: 'Save',
+  },
+  update: {
+    legend: 'Plugin Updates',
+    currentVersion: (version: string, commit?: string) =>
+      commit ? `Current version: v${version} (${commit})` : `Current version: v${version}`,
+    installModeLabels: {
+      git: 'Git source install',
+      copy: 'Standalone copy install',
+    },
+    autoUpdateLabel: 'Automatically check and install updates',
+    autoUpdateNote:
+      'Checks silently every 6 hours when the panel opens. Auto-updates only when the install directory is clean on the default branch, never overwriting uncommitted work.',
+    checkNow: 'Check for Updates',
+    checking: 'Checking…',
+    updateNow: 'Update Now',
+    updating: 'Updating…',
+    restartNow: 'Restart Service',
+    restarting: 'Restarting…',
+    openSettings: 'Settings',
+    statusIdle: 'Not checked yet',
+    statusUpToDate: 'Up to date',
+    statusAvailableRelease: (version: string) => `Update available: v${version}`,
+    statusAvailableBranch: (commit: string, behind?: number) =>
+      behind && behind > 0
+        ? `${behind} new ${pluralize(behind, 'commit')} available (${commit})`
+        : `Remote update available (${commit})`,
+    statusUpdated: (version: string, commit?: string) =>
+      commit
+        ? `Updated to v${version} (${commit}). Restart the service or reopen the panel to apply.`
+        : `Updated to v${version}. Restart the service or reopen the panel to apply.`,
+    statusError: (msg: string) => `Update check failed: ${msg}`,
+    lastChecked: (rel: string) => `Last checked: ${rel}`,
+    skipReasons: {
+      dirty_worktree: 'Auto-update skipped because the plugin checkout has uncommitted changes',
+      non_default_branch: 'Auto-update skipped because the plugin checkout is not on the default branch',
+      diverged: 'Auto-update skipped because the plugin checkout has local commits',
+      detached_head: 'Auto-update skipped because the plugin checkout is in detached HEAD state',
+      no_download_source: 'No valid download source was found',
+    },
+    toastUpToDate: 'Already up to date',
+    toastAvailable: (target: string) => `Update available: ${target}`,
+    toastUpdated: (target: string) => `Updated to ${target}. Click Restart Service or reopen the panel to apply.`,
+    toastRestarting: 'Plugin service is restarting. Reopen the panel to load the new version.',
+    toastAutoUpdateEnabled: 'Auto-update enabled',
+    toastAutoUpdateDisabled: 'Auto-update disabled',
+    bannerAvailable: (target: string) => `Plugin update available: ${target}`,
+    bannerRestart: (target: string) => `Updated to ${target}. Restart service to apply.`,
   },
   split: {
     rowLabel: 'Resize list and diff width ratio',

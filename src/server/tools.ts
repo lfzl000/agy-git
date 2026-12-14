@@ -39,6 +39,12 @@ import { chatCompletion, normalizeApiUrl } from './openai.js';
 import { generateAiCommitDraft } from './ai-draft.js';
 import { conversationWorkspace, lastViewedConversationId, projectFolders } from './workspace.js';
 import { fetchConversationTitle, fetchConversationInfo } from './conversation.js';
+import {
+  applyUpdate,
+  checkForUpdates,
+  getCachedUpdateInfo,
+  type UpdaterOptions,
+} from './updater.js';
 
 export const APP_URI = 'ui://agy-git/app.html';
 export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -52,6 +58,8 @@ export interface ToolRequestContext {
   projectId?: string;
   skipRemoteLookup?: boolean;
   skipDiscovery?: boolean;
+  updaterOptions?: UpdaterOptions;
+  requestRestart?: () => void;
 }
 
 export interface McpToolDefinition {
@@ -555,6 +563,7 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
       properties: {
         repoPath: { type: 'string' },
         includeSessionTrailer: { type: 'boolean' },
+        autoUpdate: { type: 'boolean', description: '检测到新版本时自动拉取并构建更新（仅工作区干净时生效）' },
         lastSelectedRepo: { type: ['string', 'null'] },
         customCommitRules: { type: 'string', description: '全局提交规则内容。' },
         commitRuleSource: { type: 'string', enum: COMMIT_RULE_SOURCES },
@@ -563,6 +572,42 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
         cliModel: { type: 'string' },
         ...apiFields,
       },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_check_update',
+    title: '检查插件更新',
+    description:
+      '供 MCP App UI 检查 agy-git 新版本（优先 GitHub Releases，无 Release 时回退对比远端主分支）。支持冷却缓存与可选自动更新。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        force: { type: 'boolean', description: '是否忽略 6 小时冷却缓存强制检查' },
+        autoApply: { type: 'boolean', description: '若用户开启自动更新且当前安装状态安全，是否在检测到更新后自动执行更新' },
+      },
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_apply_update',
+    title: '执行插件更新',
+    description:
+      '供 MCP App UI 拉取并构建/安装 agy-git 最新版本。Git 软链接安装会校验工作区干净后快进拉取并构建；独立复制安装会下载更新包并保留 .data 目录。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+    _meta: { ui: { visibility: ['app'] } },
+  },
+  {
+    name: 'app_restart_server',
+    title: '重启插件 MCP 服务',
+    description:
+      '供 MCP App UI 在更新完成后安全退出旧 MCP Server 进程，以便宿主重新拉起最新构建产物。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
     },
     _meta: { ui: { visibility: ['app'] } },
   },
@@ -731,6 +776,7 @@ export async function buildPanelData(
       new Set(runtime.recentRepos.filter((p) => fs.existsSync(p))),
     );
     const ruleSource = getCommitRuleSource(prefs);
+    const update = await getCachedUpdateInfo(store, ctx?.updaterOptions).catch(() => undefined);
     return {
       repo: null,
       activeConversationId,
@@ -742,6 +788,7 @@ export async function buildPanelData(
       stashes: [],
       logs: [],
       tags: [],
+      ...(update ? { update } : {}),
       prefs,
       initialTab: opts.tab,
       error:
@@ -777,7 +824,10 @@ export async function buildPanelData(
   // Both numbers the stats bar needs: the line totals (two numstat diffs) and
   // the newest change time. A repository with no changes still gets a stats
   // object, so the bar can tell "0 files" apart from "not computed".
-  const stats = await getChangeStats(repoRoot, repo.files).catch(() => undefined);
+  const [stats, update] = await Promise.all([
+    getChangeStats(repoRoot, repo.files).catch(() => undefined),
+    getCachedUpdateInfo(store, ctx?.updaterOptions).catch(() => undefined),
+  ]);
 
   const currentPrefs = store.getPrefs();
   const commitRules = resolveCommitRules(
@@ -807,6 +857,7 @@ export async function buildPanelData(
     logs,
     tags,
     ...(stats ? { stats } : {}),
+    ...(update ? { update } : {}),
     prefs: currentPrefs,
     initialTab: opts.tab,
   };
@@ -935,6 +986,9 @@ export async function handleToolCall(
       if (typeof rawArgs.includeSessionTrailer === 'boolean') {
         patch.includeSessionTrailer = rawArgs.includeSessionTrailer;
       }
+      if (typeof rawArgs.autoUpdate === 'boolean') {
+        patch.autoUpdate = rawArgs.autoUpdate;
+      }
       if (rawArgs.lastSelectedRepo === null || rawArgs.lastSelectedRepo === '') {
         patch.lastSelectedRepo = undefined;
       } else if (typeof rawArgs.lastSelectedRepo === 'string') {
@@ -966,6 +1020,53 @@ export async function handleToolCall(
       return {
         content: [{ type: 'text', text: '偏好已保存。' }],
         structuredContent: { prefs, ...(commitRules === undefined ? {} : { commitRules }) },
+      };
+    }
+
+    if (name === 'app_check_update') {
+      const force = rawArgs.force === true;
+      const autoApply = rawArgs.autoApply === true;
+      const update = await checkForUpdates(store, { force, autoApply }, ctx.updaterOptions);
+      const summary =
+        update.status === 'updated'
+          ? `已自动更新至 ${update.latestVersion ?? update.currentVersion}，重启插件服务后生效。`
+          : update.status === 'available'
+            ? `发现新版本 ${update.latestVersion ?? update.latestCommit ?? ''}。`
+            : update.status === 'error'
+              ? `检查更新失败：${update.message ?? '未知错误'}`
+              : `当前已是最新版本 (${update.currentVersion})。`;
+      return {
+        content: [{ type: 'text', text: summary }],
+        structuredContent: { update },
+      };
+    }
+
+    if (name === 'app_apply_update') {
+      const update = await applyUpdate(store, ctx.updaterOptions);
+      if (update.status === 'error') {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: `更新失败：${update.message ?? '未知错误'}` }],
+          structuredContent: { update },
+        };
+      }
+      const summary =
+        update.status === 'updated'
+          ? `已更新至 ${update.latestVersion ?? update.currentVersion}，重启插件服务或重新打开面板后生效。`
+          : update.status === 'available' && update.skipReason
+            ? '检测到更新，但当前环境不满足安全自动更新条件，未改动本地文件。'
+            : `当前已是最新版本 (${update.currentVersion})。`;
+      return {
+        content: [{ type: 'text', text: summary }],
+        structuredContent: { update },
+      };
+    }
+
+    if (name === 'app_restart_server') {
+      ctx.requestRestart?.();
+      return {
+        content: [{ type: 'text', text: '正在重启插件服务，请重新打开面板以加载新版本。' }],
+        structuredContent: { restarting: true },
       };
     }
 

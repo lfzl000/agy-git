@@ -4,6 +4,10 @@
   "description": "Antigravity Git plugin with session-isolated commits, AGENTS.md-aware commit message generation, and an MCP App sidebar panel.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lfzl000/agy-git.git"
+  },
   "scripts": {
     "build:server": "esbuild src/server/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/server.mjs",
     "build:hook": "esbuild src/hook/index.ts --bundle --platform=node --target=node20 --format=esm --outfile=dist/hook.mjs",

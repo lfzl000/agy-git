@@ -81,6 +81,9 @@ describe('declared tools stay unique and app-scoped where expected', () => {
       'app_reset_commit',
       'app_preview_reset',
       'app_create_tag',
+      'app_check_update',
+      'app_apply_update',
+      'app_restart_server',
     ];
     for (const name of appOnly) {
       const tool = TOOL_DEFINITIONS.find((entry) => entry.name === name);

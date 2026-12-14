@@ -10,6 +10,7 @@ import type {
   SessionChangeGroup,
   SessionFileEntry,
   SessionRecord,
+  UpdateInfo,
   UserPrefs,
 } from './types.js';
 
@@ -77,6 +78,10 @@ export class PluginStore {
 
   private prefsPath(): string {
     return path.join(this.dataDir, 'state.json');
+  }
+
+  private updatePath(): string {
+    return path.join(this.dataDir, 'update.json');
   }
 
   private repoDir(repoRoot: string): string {
@@ -218,6 +223,14 @@ export class PluginStore {
     }
     writeJsonAtomic(this.prefsPath(), next, 0o600);
     return this.getPrefs();
+  }
+
+  getUpdateInfo(): UpdateInfo | null {
+    return readJsonSafe<UpdateInfo | null>(this.updatePath(), null);
+  }
+
+  saveUpdateInfo(info: UpdateInfo): void {
+    writeJsonAtomic(this.updatePath(), info);
   }
 
   getSessions(repoRoot: string): Record<string, SessionRecord> {

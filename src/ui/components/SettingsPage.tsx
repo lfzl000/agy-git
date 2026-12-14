@@ -1,21 +1,38 @@
 import React, { useState } from 'react';
 import { getGenerationLabels, type GenerationInput } from '../generation';
 import { LOCALE_LABELS, useI18n } from '../i18n';
+import { formatRelativeTime } from '../time';
 import {
   COMMIT_RULE_SOURCES,
   GENERATION_MODES,
   UI_LOCALES,
   getCommitRuleSource,
+  isAutoUpdateEnabled,
 } from '../../shared/types';
-import type { CommitRuleInfo, CommitRuleSource, GenerationMode, UiLocale, UserPrefs } from '../../shared/types';
+import type {
+  CommitRuleInfo,
+  CommitRuleSource,
+  GenerationMode,
+  UiLocale,
+  UpdateInfo,
+  UserPrefs,
+} from '../../shared/types';
 
 interface SettingsPageProps {
   locale: UiLocale;
   prefs: UserPrefs;
   commitRules: CommitRuleInfo | null;
   historyRules?: CommitRuleInfo | null;
+  updateInfo: UpdateInfo | null;
+  checkingUpdate: boolean;
+  applyingUpdate: boolean;
+  restartingServer: boolean;
   busy: boolean;
   onChangeLocale: (locale: UiLocale) => Promise<void>;
+  onToggleAutoUpdate: (enabled: boolean) => Promise<void>;
+  onCheckUpdate: () => Promise<void>;
+  onApplyUpdate: () => Promise<void>;
+  onRestartServer: () => Promise<void>;
   onSaveError: (message: string) => void;
   onSaveSettings: (source: CommitRuleSource, rules?: string, generation?: GenerationInput) => Promise<void>;
   onTestApi: (input: GenerationInput) => Promise<void>;
@@ -26,8 +43,16 @@ export function SettingsPage({
   prefs,
   commitRules,
   historyRules = null,
+  updateInfo,
+  checkingUpdate,
+  applyingUpdate,
+  restartingServer,
   busy,
   onChangeLocale,
+  onToggleAutoUpdate,
+  onCheckUpdate,
+  onApplyUpdate,
+  onRestartServer,
   onSaveSettings,
   onTestApi,
   onSaveError,
@@ -106,6 +131,39 @@ export function SettingsPage({
       setSaving(false);
     }
   };
+
+  const autoUpdateEnabled = isAutoUpdateEnabled(prefs);
+  const updateBusy = checkingUpdate || applyingUpdate || restartingServer;
+
+  const updateStatusText = (() => {
+    if (checkingUpdate) return t.update.checking;
+    if (applyingUpdate) return t.update.updating;
+    if (!updateInfo || updateInfo.status === 'idle') return t.update.statusIdle;
+    if (updateInfo.restartRequired || updateInfo.status === 'updated') {
+      return t.update.statusUpdated(
+        updateInfo.latestVersion ?? updateInfo.currentVersion,
+        updateInfo.latestCommit ?? updateInfo.currentCommit,
+      );
+    }
+    if (updateInfo.status === 'available') {
+      if (updateInfo.source === 'release' && updateInfo.latestVersion) {
+        return t.update.statusAvailableRelease(updateInfo.latestVersion);
+      }
+      return t.update.statusAvailableBranch(
+        updateInfo.latestCommit ?? updateInfo.latestVersion ?? '',
+        updateInfo.behindCount,
+      );
+    }
+    if (updateInfo.status === 'error') {
+      return t.update.statusError(updateInfo.message ?? '');
+    }
+    return t.update.statusUpToDate;
+  })();
+
+  const updateSkipText = updateInfo?.skipReason ? t.update.skipReasons[updateInfo.skipReason] : null;
+  const checkedAtText = updateInfo?.checkedAt
+    ? t.update.lastChecked(formatRelativeTime(updateInfo.checkedAt, Date.now(), locale))
+    : null;
 
   return (
     <section className="settings-page" aria-label={t.settings.pageLabel}>
@@ -249,6 +307,75 @@ export function SettingsPage({
           </button>
         </div>
       </form>
+
+      <div className="settings-section settings-update" role="region" aria-label={t.update.legend}>
+        <div className="settings-update__header">
+          <span className="settings-label">{t.update.legend}</span>
+          {updateInfo && (
+            <span className="settings-update__meta">
+              {t.update.currentVersion(updateInfo.currentVersion, updateInfo.currentCommit)}
+              {' · '}
+              {t.update.installModeLabels[updateInfo.installMode]}
+            </span>
+          )}
+        </div>
+
+        <label className="settings-update__toggle">
+          <input
+            type="checkbox"
+            checked={autoUpdateEnabled}
+            disabled={updateBusy}
+            onChange={(event) => void onToggleAutoUpdate(event.target.checked)}
+          />
+          <span>{t.update.autoUpdateLabel}</span>
+        </label>
+        <p className="overlay__note">{t.update.autoUpdateNote}</p>
+
+        <div className="settings-update__status" role="status">
+          <div className="settings-update__status-row">
+            <span>{updateStatusText}</span>
+            {checkedAtText && <span className="settings-update__time">{checkedAtText}</span>}
+          </div>
+          {updateSkipText && <p className="settings-update__warn">{updateSkipText}</p>}
+          {updateInfo?.releaseNotes && (updateInfo.status === 'available' || updateInfo.restartRequired) && (
+            <p className="settings-update__notes">{updateInfo.releaseNotes}</p>
+          )}
+        </div>
+
+        <div className="settings-update__actions">
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={updateBusy}
+            onClick={() => void onCheckUpdate()}
+          >
+            {checkingUpdate ? t.update.checking : t.update.checkNow}
+          </button>
+
+          {updateInfo?.status === 'available' && !updateInfo.restartRequired && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={updateBusy || updateInfo.canAutoUpdate === false}
+              title={updateSkipText ?? undefined}
+              onClick={() => void onApplyUpdate()}
+            >
+              {applyingUpdate ? t.update.updating : t.update.updateNow}
+            </button>
+          )}
+
+          {updateInfo?.restartRequired && (
+            <button
+              type="button"
+              className="btn btn-sm btn-primary"
+              disabled={restartingServer}
+              onClick={() => void onRestartServer()}
+            >
+              {restartingServer ? t.update.restarting : t.update.restartNow}
+            </button>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

@@ -19,6 +19,7 @@ import {
   type PanelTab,
   type ResetMode,
   type UiLocale,
+  type UpdateInfo,
   type UserPrefs,
 } from '../shared/types';
 import { getGenerationLabels, requestSessionDraft, type DraftResponse, type GenerationInput } from './generation';
@@ -118,6 +119,15 @@ function scopeKey(paths: string[], staged: boolean) {
   return JSON.stringify([staged, [...paths].sort()]);
 }
 
+function formatUpdateTarget(info: UpdateInfo): string {
+  const version = info.latestVersion ?? info.currentVersion;
+  const commit = info.latestCommit ?? info.currentCommit;
+  if (info.source === 'branch' && commit && version === info.currentVersion) {
+    return commit;
+  }
+  return commit ? `v${version} (${commit})` : `v${version}`;
+}
+
 export default function App() {
   const appRef = useRef<McpApp | null>(null);
   const draftSaveTimerRef = useRef<number | null>(null);
@@ -161,6 +171,12 @@ export default function App() {
   const [autoCommitting, setAutoCommitting] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [diffDrawer, setDiffDrawer] = useState<DiffDrawerState | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [restartingServer, setRestartingServer] = useState(false);
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
+  const initialUpdateCheckedRef = useRef(false);
 
   // Changes page presentation. The view mode is a display preference, not
   // repository state, so it lives in localStorage rather than in the plugin
@@ -285,6 +301,15 @@ export default function App() {
       }
 
       setPanelData(next);
+      if (next.update) {
+        const incoming = next.update;
+        setUpdateInfo((prev) => {
+          if (!prev) return incoming;
+          if (!incoming.checkedAt) return prev;
+          if (!prev.checkedAt || incoming.checkedAt >= prev.checkedAt) return incoming;
+          return prev;
+        });
+      }
       if (next.prefs?.locale) {
         setLocale(normalizeLocale(next.prefs.locale));
       }
@@ -655,6 +680,107 @@ export default function App() {
       setLocale(prevLocale);
       setPanelData((prev) => (prev ? { ...prev, prefs: { ...prev.prefs, locale: prevLocale } } : prev));
       showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  // Silent startup update check (honors server-side 6h cooldown and autoUpdate pref).
+  useEffect(() => {
+    if (!connected || !panelData || initialUpdateCheckedRef.current) return;
+    initialUpdateCheckedRef.current = true;
+    let cancelled = false;
+    void callTool('app_check_update', { force: false, autoApply: true })
+      .then((res) => {
+        if (cancelled) return;
+        const sc = res.structuredContent as { update?: UpdateInfo } | undefined;
+        if (!sc?.update) return;
+        setUpdateInfo(sc.update);
+        if (sc.update.status === 'updated' && sc.update.restartRequired) {
+          showToastRef.current('success', tRef.current.update.toastUpdated(formatUpdateTarget(sc.update)));
+        }
+      })
+      .catch(() => {
+        // Silent background check: never spam offline users with error toasts.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, panelData, callTool]);
+
+  const handleToggleAutoUpdate = async (enabled: boolean) => {
+    const prevValue = panelData?.prefs.autoUpdate;
+    setPanelData((prev) => (prev ? { ...prev, prefs: { ...prev.prefs, autoUpdate: enabled } } : prev));
+    try {
+      const result = await callTool('app_update_prefs', { autoUpdate: enabled });
+      const saved = result.structuredContent as { prefs?: UserPrefs } | undefined;
+      if (saved?.prefs) {
+        setPanelData((prev) => (prev ? { ...prev, prefs: saved.prefs! } : prev));
+      }
+      showToast(
+        'success',
+        enabled ? tRef.current.update.toastAutoUpdateEnabled : tRef.current.update.toastAutoUpdateDisabled,
+      );
+    } catch (err) {
+      setPanelData((prev) => (prev ? { ...prev, prefs: { ...prev.prefs, autoUpdate: prevValue } } : prev));
+      showToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await callTool('app_check_update', { force: true, autoApply: false });
+      const sc = res.structuredContent as { update?: UpdateInfo } | undefined;
+      const next = sc?.update;
+      if (!next) return;
+      setUpdateInfo(next);
+      setDismissedUpdateKey(null);
+      if (next.status === 'error') {
+        showToast('error', tRef.current.update.statusError(next.message ?? ''));
+      } else if (next.restartRequired || next.status === 'updated') {
+        showToast('success', tRef.current.update.toastUpdated(formatUpdateTarget(next)));
+      } else if (next.status === 'available') {
+        showToast('info', tRef.current.update.toastAvailable(formatUpdateTarget(next)));
+      } else {
+        showToast('success', tRef.current.update.toastUpToDate);
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyUpdate = async () => {
+    setApplyingUpdate(true);
+    try {
+      const res = await callTool('app_apply_update', {});
+      const sc = res.structuredContent as { update?: UpdateInfo } | undefined;
+      const next = sc?.update;
+      if (!next) return;
+      setUpdateInfo(next);
+      setDismissedUpdateKey(null);
+      if (next.status === 'updated' || next.restartRequired) {
+        showToast('success', tRef.current.update.toastUpdated(formatUpdateTarget(next)));
+      } else if (next.skipReason) {
+        showToast('info', tRef.current.update.skipReasons[next.skipReason]);
+      } else {
+        showToast('success', tRef.current.update.toastUpToDate);
+      }
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
+
+  const handleRestartServer = async () => {
+    setRestartingServer(true);
+    try {
+      await callTool('app_restart_server', {});
+      showToast('info', tRef.current.update.toastRestarting);
+    } catch (err) {
+      showToast('error', err instanceof Error ? err.message : String(err));
+      setRestartingServer(false);
     }
   };
 
@@ -1591,6 +1717,12 @@ export default function App() {
       />
     ) : null;
 
+  const hasUpdateNotice = Boolean(updateInfo?.restartRequired || updateInfo?.status === 'available');
+  const updateBannerKey = updateInfo
+    ? `${updateInfo.status}:${updateInfo.restartRequired ? 'r' : ''}:${updateInfo.latestVersion ?? ''}:${updateInfo.latestCommit ?? ''}`
+    : null;
+  const showUpdateBanner = Boolean(hasUpdateNotice && updateBannerKey && dismissedUpdateKey !== updateBannerKey);
+
   return (
     <LocaleContext.Provider value={locale}>
       <div className="app-shell" ref={setRootEl} data-layout={mode} data-fullscreen={fullscreen}>
@@ -1619,9 +1751,57 @@ export default function App() {
             >
               {tab.label}
               {tab.id === 'changes' && totalFiles > 0 && <span className="tab-badge">{totalFiles}</span>}
+              {tab.id === 'settings' && hasUpdateNotice && <span className="tab-dot" aria-hidden="true" />}
             </button>
           ))}
         </nav>
+
+        {showUpdateBanner && updateInfo && (
+          <div className="update-banner" role="status">
+            <span className="update-banner__text">
+              {updateInfo.restartRequired
+                ? t.update.bannerRestart(formatUpdateTarget(updateInfo))
+                : t.update.bannerAvailable(formatUpdateTarget(updateInfo))}
+            </span>
+            <div className="update-banner__actions">
+              {updateInfo.restartRequired ? (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  disabled={restartingServer}
+                  onClick={() => void handleRestartServer()}
+                >
+                  {restartingServer ? t.update.restarting : t.update.restartNow}
+                </button>
+              ) : updateInfo.canAutoUpdate !== false ? (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-primary"
+                  disabled={applyingUpdate || checkingUpdate}
+                  onClick={() => void handleApplyUpdate()}
+                >
+                  {applyingUpdate ? t.update.updating : t.update.updateNow}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-xs"
+                  onClick={() => setActiveTab('settings')}
+                >
+                  {t.update.openSettings}
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                aria-label={t.app.dismissNotice}
+                onClick={() => setDismissedUpdateKey(updateBannerKey)}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="toast-layer">
           {toast && <FloatingNotice {...toast} onClose={() => setToast(null)} />}
@@ -1651,8 +1831,16 @@ export default function App() {
                   panelData.historyRules ??
                   (panelData.commitRules?.source === 'history' ? panelData.commitRules : null)
                 }
+                updateInfo={updateInfo}
+                checkingUpdate={checkingUpdate}
+                applyingUpdate={applyingUpdate}
+                restartingServer={restartingServer}
                 busy={locked}
                 onChangeLocale={handleChangeLocale}
+                onToggleAutoUpdate={handleToggleAutoUpdate}
+                onCheckUpdate={handleCheckUpdate}
+                onApplyUpdate={handleApplyUpdate}
+                onRestartServer={handleRestartServer}
                 onSaveSettings={handleSaveSettings}
                 onTestApi={async (input) => {
                   await callTool('app_test_openai', { ...input });

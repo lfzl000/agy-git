@@ -11,6 +11,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { decodeFileUri, extractContextFromMeta } from './workspace.js';
 import { PluginStore } from '../shared/store.js';
+import { reconcileRestartFlag } from './updater.js';
 import {
   APP_MIME_TYPE,
   APP_URI,
@@ -46,12 +47,25 @@ function readAppHtml(): string {
   return fs.readFileSync(htmlPath, 'utf8');
 }
 
+function readPluginVersion(): string {
+  try {
+    const manifestPath = path.join(PLUGIN_ROOT, 'plugin.json');
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { version?: string };
+    if (parsed.version?.trim()) return parsed.version.trim();
+  } catch {
+    // Fallback below.
+  }
+  return '0.1.0';
+}
+
 async function startServer(): Promise<void> {
   const { dataDir } = parseCliArgs(process.argv.slice(2));
   const store = new PluginStore(dataDir);
+  const serverStartedAt = Date.now();
+  await reconcileRestartFlag(store, serverStartedAt, { pluginRoot: PLUGIN_ROOT }).catch(() => undefined);
 
   const server = new Server(
-    { name: 'agy-git', version: '0.1.0' },
+    { name: 'agy-git', version: readPluginVersion() },
     {
       capabilities: {
         tools: {},
@@ -84,14 +98,29 @@ async function startServer(): Promise<void> {
       request.params._meta as Record<string, unknown> | undefined,
     );
 
-    const needsRoots = args.repoPath === undefined && args.contextOnly !== true &&
+    const noRepoTools = new Set(['app_check_update', 'app_apply_update', 'app_restart_server', 'app_test_openai']);
+    const needsRoots =
+      !noRepoTools.has(name) &&
+      args.repoPath === undefined &&
+      args.contextOnly !== true &&
       metaCtx.metaWorkspacePaths.length === 0;
+    let restartRequested = false;
     const ctx: ToolRequestContext = {
       ...metaCtx,
       roots: needsRoots ? await refreshClientRoots() : [],
+      updaterOptions: { pluginRoot: PLUGIN_ROOT },
+      requestRestart: () => {
+        restartRequested = true;
+      },
     };
 
     const result = await handleToolCall(store, name, args, ctx);
+    if (restartRequested) {
+      // Allow the MCP JSON-RPC response to flush before exiting so the host
+      // can respawn the freshly built dist/server.mjs on next panel open.
+      const timer = setTimeout(() => process.exit(0), 250);
+      timer.unref();
+    }
     return result as unknown as Record<string, unknown>;
   });
 
