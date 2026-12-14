@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "Git 会话快捷提交",
-  "description": "通过本机已启用的桌面调试接口，在概览提供按会话拆分提交和完整 Git 面板入口。",
+  "description": "通过本机已启用的桌面调试接口，在对话输入框模型选择器旁显示当前 Git 仓库与分支入口，并在概览提供按会话拆分提交与完整 Git 面板入口。",
   "has_web_ui": false,
   "agent_permissions": { "allows_user_interactions": false }
 }

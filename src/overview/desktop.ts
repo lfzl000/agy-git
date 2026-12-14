@@ -2,17 +2,26 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { installButton, type Feedback } from './button.js';
+import { installButton, type Feedback, type TickResult } from './button.js';
 import { commitConversation } from './commit.js';
+import { createComposerRepoTracker } from './repo-info.js';
 import { PluginStore } from '../shared/store.js';
 import { normalizeLocale } from '../shared/types.js';
 
 interface Target { type: string; title: string; url: string; id: string }
 
 export function isConversationWindow(target: Target) {
-  return target.type === 'page' && /(?:^| )Antigravity$/.test(target.title) &&
-    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/c\/[a-zA-Z0-9_-]+(?:[/?#]|$)/.test(target.url) &&
-    /^[a-f0-9]+$/i.test(target.id);
+  if (target.type !== 'page' || !/(?:^| )Antigravity$/.test(target.title) || !/^[a-f0-9]+$/i.test(target.id)) {
+    return false;
+  }
+  try {
+    const url = new URL(target.url);
+    const localHost = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]';
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || !localHost || !url.port) return false;
+    return url.pathname === '/' || /^\/c\/[a-zA-Z0-9_-]+(?:\/|$)/.test(url.pathname);
+  } catch {
+    return false;
+  }
 }
 
 // One connection per desktop window. No listener, HTTP server or privileged
@@ -41,14 +50,18 @@ async function attach(socket: WebSocket, store: PluginStore) {
   const { executionContextId } = await call<{ executionContextId: number }>('Page.createIsolatedWorld', {
     frameId: frameTree.frame.id, worldName: 'agy-git-overview',
   });
-  async function evaluate(expression: string) {
-    const reply = await call<{ result: { value?: string }; exceptionDetails?: unknown }>('Runtime.evaluate', {
+  async function evaluate<T = string>(expression: string) {
+    const reply = await call<{ result: { value?: T }; exceptionDetails?: unknown }>('Runtime.evaluate', {
       expression, contextId: executionContextId, returnByValue: true,
     });
     if (reply.exceptionDetails) throw new Error('概览按钮加载失败');
     return reply.result.value;
   }
   await evaluate(`globalThis.agyGit = (${installButton.toString()})(); void 0`);
+  const repoTracker = createComposerRepoTracker(store);
+  let lastConvId = '';
+  let lastHints: string[] = [];
+  let lastHintsKey = '';
   let feedback: Feedback | undefined;
   let hideAt = 0;
   async function run(id: string) {
@@ -74,8 +87,32 @@ async function attach(socket: WebSocket, store: PluginStore) {
   while (socket.readyState === WebSocket.OPEN) {
     if (feedback?.state !== 'busy' && Date.now() > hideAt) feedback = undefined;
     const locale = normalizeLocale(store.getPrefs().locale);
-    const id = await evaluate(`agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)})`);
-    if (id && feedback?.state !== 'busy') void run(id);
+    let repo = await repoTracker.resolve(lastConvId, lastHints).catch(() => null);
+    let state = await evaluate<TickResult>(
+      `agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)}, ${JSON.stringify(repo)})`,
+    );
+    let intent = state?.intent || '';
+    const nextConvId = state?.conversationId || '';
+    const nextHints = Array.isArray(state?.projectHints) ? state.projectHints : [];
+    const nextHintsKey = nextHints.join('\0');
+    if (nextConvId !== lastConvId || nextHintsKey !== lastHintsKey) {
+      lastConvId = nextConvId;
+      lastHints = nextHints;
+      lastHintsKey = nextHintsKey;
+      const nextRepo = await repoTracker.resolve(lastConvId, lastHints).catch(() => null);
+      if (
+        nextRepo?.repoRoot !== repo?.repoRoot ||
+        nextRepo?.repoName !== repo?.repoName ||
+        nextRepo?.branch !== repo?.branch
+      ) {
+        repo = nextRepo;
+        state = await evaluate<TickResult>(
+          `agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)}, ${JSON.stringify(repo)})`,
+        );
+        if (!intent && state?.intent) intent = state.intent;
+      }
+    }
+    if (intent && feedback?.state !== 'busy') void run(intent);
     await delay(600);
   }
 }
