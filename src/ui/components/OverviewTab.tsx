@@ -41,7 +41,8 @@ export interface OverviewTabProps {
   onLoadMore: () => void;
   loadingMore: boolean;
   onCheckout: (name: string) => void;
-  onCreateBranch: (name: string) => void;
+  onCreateBranch: (name: string) => boolean | void | Promise<boolean | void>;
+  onDeleteBranch: (name: string) => void;
   onOpenStashes: () => void;
   /** Opens the revert / reset / tag confirmations for the selected commit. */
   onRevertCommit: () => void;
@@ -97,6 +98,7 @@ export function OverviewTab(props: OverviewTabProps) {
       onFollowRef={props.onFollowRef}
       onCheckout={props.onCheckout}
       onCreateBranch={props.onCreateBranch}
+      onDeleteBranch={props.onDeleteBranch}
       onOpenStashes={props.onOpenStashes}
     />
   );

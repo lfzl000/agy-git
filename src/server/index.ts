@@ -55,7 +55,7 @@ function readPluginVersion(): string {
   } catch {
     // Fallback below.
   }
-  return '0.1.0';
+  return '0.2.0';
 }
 
 async function startServer(): Promise<void> {

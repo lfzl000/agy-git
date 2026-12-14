@@ -2,7 +2,7 @@
   "name": "agy-git",
   "displayName": "Git 会话管理",
   "description": "Antigravity Git 插件：提供基础 Git 操作、按项目 AGENTS.md 自动生成 commit message、按会话隔离追踪与提交，以及内置 MCP App 侧边栏可视化面板。",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 Git 会话管理侧边栏面板",

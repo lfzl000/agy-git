@@ -7,7 +7,7 @@
  * the working tree would be a write disguised as navigation. Checking out
  * stays an explicit button on the current-branch row.
  */
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import type { BranchInfo, RepoTag } from '../../shared/types';
 import { buildRefGroups, refKeyOf, type RefGroup, type RefRow } from '../history';
 import { useI18n } from '../i18n';
@@ -22,7 +22,8 @@ export interface RefColumnProps {
   busy: boolean;
   onFollowRef: (row: RefRow | null) => void;
   onCheckout: (name: string) => void;
-  onCreateBranch: (name: string) => void;
+  onCreateBranch: (name: string) => boolean | void | Promise<boolean | void>;
+  onDeleteBranch: (name: string) => void;
   onOpenStashes: () => void;
 }
 
@@ -45,62 +46,129 @@ export function RefColumn({
   onFollowRef,
   onCheckout,
   onCreateBranch,
+  onDeleteBranch,
   onOpenStashes,
 }: RefColumnProps) {
   const { locale, t } = useI18n();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [creating, setCreating] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [newName, setNewName] = useState('');
+  const toggleBtnRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
 
   const groups: RefGroup[] = buildRefGroups({ branches, tags }, locale);
+  const localBranchNames = useMemo(
+    () => new Set(branches.filter((branch) => !branch.remote).map((branch) => branch.name)),
+    [branches],
+  );
+
+  const trimmedName = newName.trim();
+  const validationError = useMemo(() => {
+    if (!trimmedName) return null;
+    if (/\s/.test(trimmedName)) return t.refs.branchWhitespaceError;
+    if (localBranchNames.has(trimmedName)) return t.refs.branchExistsError;
+    return null;
+  }, [trimmedName, localBranchNames, t]);
 
   const toggleGroup = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
 
-  const submitNew = (event: React.FormEvent) => {
-    event.preventDefault();
-    const name = newName.trim();
-    if (!name) return;
-    onCreateBranch(name);
-    setNewName('');
+  const closeCreate = (restoreFocus = false) => {
     setCreating(false);
+    setNewName('');
+    if (restoreFocus) {
+      queueMicrotask(() => toggleBtnRef.current?.focus());
+    }
   };
+
+  const toggleCreating = () => {
+    if (creating) closeCreate(false);
+    else setCreating(true);
+  };
+
+  const submitNew = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!trimmedName || validationError || busy || submitting) return;
+    setSubmitting(true);
+    try {
+      const ok = await onCreateBranch(trimmedName);
+      if (ok !== false) {
+        closeCreate(false);
+      } else {
+        queueMicrotask(() => inputRef.current?.focus());
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const formLocked = busy || submitting;
 
   return (
     <div className="ref-column">
       <div className="ref-column__head">
         <span className="ref-column__title">{t.refs.allBranches}</span>
         <button
+          ref={toggleBtnRef}
           type="button"
-          className="btn btn-xs btn-ghost"
-          title={t.refs.newBranchTitle}
-          aria-label={t.refs.newBranchTitle}
-          disabled={busy}
-          onClick={() => setCreating((v) => !v)}
+          className={`tool-btn tool-btn--sm ${creating ? 'ref-column__toggle--active' : ''}`}
+          title={creating ? t.refs.cancelNewBranchTitle : t.refs.newBranchTitle}
+          aria-label={creating ? t.refs.cancelNewBranchTitle : t.refs.newBranchTitle}
+          aria-expanded={creating}
+          disabled={formLocked}
+          onClick={toggleCreating}
         >
-          <Icon name="plus" className="icon--button" />
+          <Icon name={creating ? 'close' : 'plus'} className="icon--button" />
         </button>
       </div>
 
       {creating && (
-        <form className="inline-form ref-column__create" onSubmit={submitNew}>
+        <form
+          className="ref-column__create"
+          onSubmit={(event) => void submitNew(event)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && !event.nativeEvent.isComposing && !formLocked) {
+              event.preventDefault();
+              closeCreate(true);
+            }
+          }}
+        >
           <input
-            className="text-input"
+            ref={inputRef}
+            className="text-input ref-column__create-input"
             placeholder={t.refs.newBranchPlaceholder}
+            aria-label={t.refs.newBranchTitle}
+            aria-invalid={Boolean(validationError)}
+            spellCheck={false}
+            autoComplete="off"
             value={newName}
-            disabled={busy}
+            disabled={formLocked}
             autoFocus
             onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setCreating(false);
-                setNewName('');
-              }
-            }}
           />
-          <button className="btn btn-xs btn-primary" type="submit" disabled={busy || !newName.trim()}>
-            {t.refs.createShort}
-          </button>
+          {validationError && (
+            <div className="ref-column__create-error" role="alert">
+              {validationError}
+            </div>
+          )}
+          <div className="ref-column__create-actions">
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              disabled={formLocked}
+              onClick={() => closeCreate(true)}
+            >
+              {t.common.cancel}
+            </button>
+            <button
+              className="btn btn-xs btn-primary"
+              type="submit"
+              disabled={formLocked || !trimmedName || Boolean(validationError)}
+            >
+              {submitting ? t.refs.creatingBranch : t.refs.createBranch}
+            </button>
+          </div>
         </form>
       )}
 
@@ -156,15 +224,29 @@ export function RefColumn({
                         {row.current && <span className="ref-chip ref-chip--head">HEAD</span>}
                       </button>
                       {row.kind !== 'tag' && !row.current && (
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-ghost ref-row__action"
-                          disabled={busy}
-                          title={t.refs.checkoutTitle(row.name)}
-                          onClick={() => onCheckout(row.name)}
-                        >
-                          {t.refs.checkout}
-                        </button>
+                        <div className="ref-row__actions">
+                          <button
+                            type="button"
+                            className="btn btn-xs btn-ghost"
+                            disabled={busy}
+                            title={t.refs.checkoutTitle(row.name)}
+                            onClick={() => onCheckout(row.name)}
+                          >
+                            {t.refs.checkout}
+                          </button>
+                          {row.kind === 'branch' && (
+                            <button
+                              type="button"
+                              className="tool-btn tool-btn--sm tool-btn--danger"
+                              disabled={busy}
+                              title={t.refs.deleteTitle(row.name)}
+                              aria-label={t.refs.deleteTitle(row.name)}
+                              onClick={() => onDeleteBranch(row.name)}
+                            >
+                              <Icon name="trash" className="icon--button" />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   );

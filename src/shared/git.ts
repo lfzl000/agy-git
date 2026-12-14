@@ -834,6 +834,17 @@ export async function listBranches(repoRoot: string): Promise<BranchInfo[]> {
   return branches;
 }
 
+export class BranchNotMergedError extends Error {
+  readonly code = 'BRANCH_NOT_MERGED' as const;
+  readonly branch: string;
+
+  constructor(branch: string) {
+    super(`分支 ${branch} 包含尚未合并的提交，常规删除已被拒绝。如需继续，请确认强制删除（git branch -D）。`);
+    this.name = 'BranchNotMergedError';
+    this.branch = branch;
+  }
+}
+
 export async function checkoutBranch(repoRoot: string, name: string, create = false): Promise<void> {
   const trimmed = name.trim();
   if (!trimmed) throw new Error('分支名称不能为空');
@@ -841,6 +852,40 @@ export async function checkoutBranch(repoRoot: string, name: string, create = fa
     await runGit(repoRoot, ['checkout', '-b', trimmed]);
   } else {
     await runGit(repoRoot, ['checkout', trimmed]);
+  }
+}
+
+export async function deleteBranch(repoRoot: string, name: string, force = false): Promise<void> {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.startsWith('-')) {
+    throw new Error('分支名称无效');
+  }
+
+  try {
+    await runGit(repoRoot, ['show-ref', '--verify', '--quiet', '--', `refs/heads/${trimmed}`]);
+  } catch {
+    throw new Error(`本地分支 ${trimmed} 不存在`);
+  }
+
+  let currentBranch = '';
+  try {
+    const { stdout } = await runGit(repoRoot, ['symbolic-ref', '--short', 'HEAD']);
+    currentBranch = stdout.trim();
+  } catch {
+    // Detached HEAD has no current local branch.
+  }
+  if (currentBranch === trimmed) {
+    throw new Error(`当前正在使用分支 ${trimmed}，无法删除。请先切换到其他分支。`);
+  }
+
+  try {
+    await runGit(repoRoot, ['branch', force ? '-D' : '-d', '--', trimmed]);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (!force && /not fully merged/i.test(message)) {
+      throw new BranchNotMergedError(trimmed);
+    }
+    throw err;
   }
 }
 

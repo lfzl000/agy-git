@@ -75,7 +75,7 @@ function copyRuntimeFiles() {
     path.join(TARGET_DIR, '.install-meta.json'),
     JSON.stringify(
       {
-        version: pluginManifest.version ?? '0.1.0',
+        version: pluginManifest.version ?? '0.2.0',
         ...(commit ? { commit } : {}),
         installedAt: new Date().toISOString(),
         installMode: 'copy',

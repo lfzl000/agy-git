@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  BranchNotMergedError,
   assertPathInsideRepo,
   checkoutBranch,
   commitFiles,
+  deleteBranch,
   getFileDiff,
   getLog,
   getRepoStatus,
@@ -16,6 +18,8 @@ import {
   runGit,
   stageFiles,
 } from '../src/shared/git.js';
+import { handleToolCall } from '../src/server/tools.js';
+import { PluginStore } from '../src/shared/store.js';
 
 const tempDirs: string[] = [];
 
@@ -161,5 +165,68 @@ describe('git shared module', () => {
     const repo = await createTempRepo();
     expect(() => assertPathInsideRepo(repo, '../outside.txt')).toThrow(/越界/);
     expect(() => assertPathInsideRepo(repo, '.git/config')).toThrow(/\.git/);
+  });
+
+  it('safely deletes merged branches, guards unmerged/current branches, and requires confirm in git_branch', async () => {
+    const repo = await createTempRepo();
+    fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
+    await runGit(repo, ['add', '-A']);
+    await runGit(repo, ['commit', '-m', 'init']);
+
+    // Create a merged branch (points to main) and an unmerged branch (ahead of main).
+    await checkoutBranch(repo, 'feat/merged', true);
+    await checkoutBranch(repo, 'main', false);
+
+    await checkoutBranch(repo, 'feat/unmerged', true);
+    fs.writeFileSync(path.join(repo, 'wip.txt'), 'unmerged work\n', 'utf8');
+    await runGit(repo, ['add', '-A']);
+    await runGit(repo, ['commit', '-m', 'wip commit']);
+    await checkoutBranch(repo, 'main', false);
+
+    // Current branch and flag-like/missing names are rejected.
+    await expect(deleteBranch(repo, 'main', false)).rejects.toThrow(/当前正在使用/);
+    await expect(deleteBranch(repo, '--all', true)).rejects.toThrow(/无效/);
+    await expect(deleteBranch(repo, 'does-not-exist', false)).rejects.toThrow(/不存在/);
+
+    // Safe delete removes a merged branch.
+    await deleteBranch(repo, 'feat/merged', false);
+    expect((await listBranches(repo)).some((b) => b.name === 'feat/merged')).toBe(false);
+
+    // Safe delete refuses an unmerged branch with a structured BranchNotMergedError.
+    await expect(deleteBranch(repo, 'feat/unmerged', false)).rejects.toBeInstanceOf(BranchNotMergedError);
+    expect((await listBranches(repo)).some((b) => b.name === 'feat/unmerged')).toBe(true);
+
+    // MCP tool enforces confirm: true, surfaces BRANCH_NOT_MERGED, and deletes with force: true.
+    const storeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-git-store-'));
+    tempDirs.push(storeDir);
+    const store = new PluginStore(storeDir);
+
+    const noConfirm = await handleToolCall(store, 'git_branch', {
+      repoPath: repo,
+      action: 'delete',
+      name: 'feat/unmerged',
+    });
+    expect(noConfirm.isError).toBe(true);
+    expect((await listBranches(repo)).some((b) => b.name === 'feat/unmerged')).toBe(true);
+
+    const unmergedRes = await handleToolCall(store, 'git_branch', {
+      repoPath: repo,
+      action: 'delete',
+      name: 'feat/unmerged',
+      confirm: true,
+    });
+    expect(unmergedRes.isError).toBe(true);
+    expect((unmergedRes.structuredContent as { code?: string } | undefined)?.code).toBe('BRANCH_NOT_MERGED');
+    expect((await listBranches(repo)).some((b) => b.name === 'feat/unmerged')).toBe(true);
+
+    const forceRes = await handleToolCall(store, 'git_branch', {
+      repoPath: repo,
+      action: 'delete',
+      name: 'feat/unmerged',
+      confirm: true,
+      force: true,
+    });
+    expect(forceRes.isError).toBeFalsy();
+    expect((await listBranches(repo)).some((b) => b.name === 'feat/unmerged')).toBe(false);
   });
 });

@@ -73,4 +73,29 @@ describe('overview wiring', () => {
       /if \(selectedRef && filteredEntries\.some\(\(entry\) => entry\.hash === selectedRef\)\) return;/,
     );
   });
+
+  it('keeps the inline create-branch card compact with an explicit cancel control', () => {
+    const styles = fs.readFileSync(path.join(ROOT, 'src/ui/styles.css'), 'utf8');
+    // `.inline-form` lives inside column-flex containers (StashDialog / RefColumn);
+    // giving it `flex: 1` stretched the create-branch form across half the column.
+    const inlineFormRule = styles.match(/\.inline-form\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(inlineFormRule).not.toMatch(/\bflex\s*:\s*1\b/);
+    const createRule = styles.match(/\.ref-column__create\s*\{[^}]*\}/)?.[0] ?? '';
+    expect(createRule).toMatch(/\bflex\s*:\s*none\b/);
+
+    // Explicit cancel affordances: toggle button switches to close icon, form has
+    // a dedicated Cancel button, and Escape closes the form.
+    expect(REF_COLUMN).toMatch(/name=\{creating \? 'close' : 'plus'\}/);
+    expect(REF_COLUMN).toMatch(/t\.common\.cancel/);
+    expect(REF_COLUMN).toMatch(/event\.key === 'Escape'/);
+  });
+
+  it('guards local branch deletion behind confirmation and clears followedRef when deleted', () => {
+    // Only non-current local branches offer the delete trigger.
+    expect(REF_COLUMN).toMatch(/row\.kind === 'branch' && \([\s\S]{0,400}onDeleteBranch\(row\.name\)/);
+    // Deletion opens DeleteBranchDialog and sends confirm: true on submission.
+    expect(APP).toContain('<DeleteBranchDialog');
+    expect(APP).toMatch(/action:\s*'delete'[\s\S]{0,160}confirm:\s*true/);
+    expect(APP).toMatch(/followedRef\?\.kind === 'branch' && followedRef\.name === targetName/);
+  });
 });

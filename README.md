@@ -6,7 +6,7 @@
 
 **Session-Isolated Git & Rule-Aware Commit Plugin for Google Antigravity**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-38BDF8?style=flat-square&labelColor=0F172A)](plugin.json)
+[![Version](https://img.shields.io/badge/version-0.2.0-38BDF8?style=flat-square&labelColor=0F172A)](plugin.json)
 [![GitHub Stars](https://img.shields.io/github/stars/lfzl000/agy-git?style=flat-square&color=FACC15&labelColor=0F172A)](https://github.com/lfzl000/agy-git/stargazers)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-22C55E?style=flat-square&logo=node.js&logoColor=white&labelColor=0F172A)](#quick-start)
 [![Git >= 2.30](https://img.shields.io/badge/git-%3E%3D2.30-F97316?style=flat-square&logo=git&logoColor=white&labelColor=0F172A)](#quick-start)

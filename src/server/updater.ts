@@ -202,7 +202,7 @@ function readLocalVersion(pluginRoot: string): string {
   if (pluginJson?.version?.trim()) return normalizeVersion(pluginJson.version);
   const pkgJson = readJsonFile<{ version?: string }>(path.join(pluginRoot, 'package.json'));
   if (pkgJson?.version?.trim()) return normalizeVersion(pkgJson.version);
-  return '0.1.0';
+  return '0.2.0';
 }
 
 function fileSha256(filePath: string): string | null {

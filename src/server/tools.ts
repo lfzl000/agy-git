@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BranchNotMergedError,
   checkoutBranch,
   commitFiles,
   createTag,
+  deleteBranch,
   discardFiles,
   dropStash,
   fetchRemote,
@@ -236,13 +238,21 @@ export const TOOL_DEFINITIONS: McpToolDefinition[] = [
   {
     name: 'git_branch',
     title: '分支管理',
-    description: '列出本地与远程分支、切换到指定分支或基于当前 HEAD 创建新分支。',
+    description: '列出本地与远程分支、切换到指定分支、基于当前 HEAD 创建新分支，或删除本地非当前分支（删除须显式传 confirm: true）。',
     inputSchema: {
       type: 'object',
       properties: {
         repoPath: { type: 'string' },
-        action: { type: 'string', enum: ['list', 'checkout', 'create'] },
-        name: { type: 'string', description: 'checkout 或 create 时的分支名' },
+        action: { type: 'string', enum: ['list', 'checkout', 'create', 'delete'] },
+        name: { type: 'string', description: 'checkout、create 或 delete 时的分支名' },
+        force: {
+          type: 'boolean',
+          description: 'delete 时是否强制删除未合并分支（git branch -D）；默认 false（安全删除 -d）',
+        },
+        confirm: {
+          type: 'boolean',
+          description: 'delete 时的明确确认标记，必须显式传入 true 才会执行删除。',
+        },
       },
       required: ['action'],
     },
@@ -1512,6 +1522,25 @@ export async function handleToolCall(
         await checkoutBranch(repoRoot, branchName, false);
       } else if (action === 'create') {
         await checkoutBranch(repoRoot, branchName, true);
+      } else if (action === 'delete') {
+        if (rawArgs.confirm !== true) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: '删除分支需要显式传入 confirm: true。' }],
+          };
+        }
+        try {
+          await deleteBranch(repoRoot, branchName, rawArgs.force === true);
+        } catch (err) {
+          if (err instanceof BranchNotMergedError) {
+            return {
+              isError: true,
+              content: [{ type: 'text', text: err.message }],
+              structuredContent: { code: err.code, branch: err.branch, unmerged: true },
+            };
+          }
+          throw err;
+        }
       }
       const branches = await listBranches(repoRoot);
       const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });

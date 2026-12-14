@@ -1,6 +1,6 @@
 {
   "name": "agy-git",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Antigravity Git plugin with session-isolated commits, AGENTS.md-aware commit message generation, and an MCP App sidebar panel.",
   "type": "module",
   "license": "MIT",

@@ -9,6 +9,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod/v4';
 import {
   normalizeLocale,
+  type BranchInfo,
   type CommitDraft,
   type CommitLogEntry,
   type CommitRuleInfo,
@@ -25,6 +26,7 @@ import {
 import { getGenerationLabels, requestSessionDraft, type DraftResponse, type GenerationInput } from './generation';
 import { getMessages, LOCALE_STORAGE_KEY, LocaleContext, useI18n } from './i18n';
 import { ChangesPage } from './components/ChangesPage';
+import { DeleteBranchDialog } from './components/DeleteBranchDialog';
 import { DiscardDialog } from './components/DiscardDialog';
 import { DiffDrawer } from './components/DiffDrawer';
 import { Header } from './components/Header';
@@ -62,6 +64,16 @@ const ToggleAuxPaneResultSchema = z
 interface ToastState {
   type: 'info' | 'success' | 'error';
   text: string;
+}
+
+class ToolCallError extends Error {
+  readonly structuredContent?: Record<string, unknown>;
+
+  constructor(message: string, structuredContent?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ToolCallError';
+    this.structuredContent = structuredContent;
+  }
 }
 
 function FloatingNotice({ type, text, onClose }: {
@@ -200,6 +212,14 @@ export default function App() {
   const [repoRevision, setRepoRevision] = useState(0);
   /** Paths awaiting confirmation before a bulk worktree discard. */
   const [discardPrompt, setDiscardPrompt] = useState<{ repo: string; paths: string[] } | null>(null);
+  /** Local branch awaiting confirmation before deletion. */
+  const [deleteBranchPrompt, setDeleteBranchPrompt] = useState<{
+    repo: string;
+    branch: BranchInfo;
+    requiresForce: boolean;
+    error: string | null;
+  } | null>(null);
+  const [deleteBranchBusy, setDeleteBranchBusy] = useState(false);
 
   // Overview tab: the followed ref, the selected commit, and that commit's
   // file list. Kept here (not in the component) because the diff pane and the
@@ -273,6 +293,7 @@ export default function App() {
         cancelGeneration();
         closeDiff();
         setDiscardPrompt(null);
+        setDeleteBranchPrompt(null);
         setStashOpen(false);
         setActionDialog(null);
         setResetPreview(null);
@@ -356,7 +377,7 @@ export default function App() {
   showToastRef.current = showToast;
 
   useEffect(() => {
-    const app = new McpApp({ name: 'agy-git', version: '0.1.0' }, {});
+    const app = new McpApp({ name: 'agy-git', version: '0.2.0' }, {});
     appRef.current = app;
 
     app.ontoolinput = ({ arguments: args }) => {
@@ -429,7 +450,10 @@ export default function App() {
     if (!app) throw new Error(tRef.current.app.hostNotConnected);
     const result = await app.callServerTool({ name, arguments: args });
     if (result.isError) {
-      throw new Error(extractTextFromResult(result) || tRef.current.app.toolExecFailed(name));
+      throw new ToolCallError(
+        extractTextFromResult(result) || tRef.current.app.toolExecFailed(name),
+        result.structuredContent as Record<string, unknown> | undefined,
+      );
     }
     return result;
   }, []);
@@ -503,17 +527,19 @@ export default function App() {
   }, [actionBusy, busy, callTool, connected, panelData?.activeConversationId, refreshState]);
 
   const runPanelMutation = useCallback(
-    async (fn: () => Promise<{ successMsg?: string; nextPanel?: PanelData }>) => {
+    async (fn: () => Promise<{ successMsg?: string; nextPanel?: PanelData }>): Promise<boolean> => {
       refreshSeq.current++;
       const origin = lastRepoRootRef.current;
       setBusy(true);
       try {
         const { successMsg, nextPanel } = await fn();
-        if (origin !== lastRepoRootRef.current) return;
+        if (origin !== lastRepoRootRef.current) return false;
         if (nextPanel) applyPanelPayload(nextPanel);
         if (successMsg) showToast('success', successMsg);
+        return true;
       } catch (err) {
         showToast('error', err instanceof Error ? err.message : String(err));
+        return false;
       } finally {
         setBusy(false);
       }
@@ -617,14 +643,81 @@ export default function App() {
     });
   };
 
-  const handleCreateBranch = (name: string) => {
-    if (!currentRepoRoot) return;
-    void runPanelMutation(async () => {
+  const handleCreateBranch = (name: string): Promise<boolean> => {
+    if (!currentRepoRoot) return Promise.resolve(false);
+    return runPanelMutation(async () => {
       const res = await callTool('git_branch', { repoPath: currentRepoRoot, action: 'create', name });
       const sc = res.structuredContent as { panelData?: PanelData } | undefined;
       return { successMsg: t.app.createdBranch(name), nextPanel: sc?.panelData };
     });
   };
+
+  const handleRequestDeleteBranch = (name: string) => {
+    if (!currentRepoRoot || !panelData) return;
+    const target = panelData.branches.find((b) => !b.remote && !b.current && b.name === name);
+    if (!target) return;
+    setDeleteBranchPrompt({
+      repo: currentRepoRoot,
+      branch: target,
+      requiresForce: false,
+      error: null,
+    });
+  };
+
+  const handleConfirmDeleteBranch = useCallback(
+    async (force: boolean) => {
+      if (
+        !deleteBranchPrompt ||
+        deleteBranchPrompt.repo !== lastRepoRootRef.current ||
+        deleteBranchPrompt.repo !== currentRepoRoot
+      ) {
+        return;
+      }
+      const targetName = deleteBranchPrompt.branch.name;
+      const origin = deleteBranchPrompt.repo;
+      refreshSeq.current++;
+      setDeleteBranchBusy(true);
+      setDeleteBranchPrompt((prev) => (prev ? { ...prev, error: null } : null));
+      try {
+        const res = await callTool('git_branch', {
+          repoPath: origin,
+          action: 'delete',
+          name: targetName,
+          confirm: true,
+          ...(force ? { force: true } : {}),
+        });
+        if (origin !== lastRepoRootRef.current) return;
+        const sc = res.structuredContent as { panelData?: PanelData } | undefined;
+        if (followedRef?.kind === 'branch' && followedRef.name === targetName) {
+          setFollowedRef(null);
+        }
+        if (sc?.panelData) applyPanelPayload(sc.panelData);
+        else await refreshState({ silent: true });
+        setDeleteBranchPrompt(null);
+        showToast('success', tRef.current.app.deletedBranch(targetName));
+      } catch (err) {
+        if (origin !== lastRepoRootRef.current) return;
+        const message = err instanceof Error ? err.message : String(err);
+        const isUnmerged =
+          !force &&
+          ((err instanceof ToolCallError &&
+            (err.structuredContent?.code === 'BRANCH_NOT_MERGED' || err.structuredContent?.unmerged === true)) ||
+            /尚未合并|not fully merged/i.test(message));
+        setDeleteBranchPrompt((prev) =>
+          prev
+            ? {
+                ...prev,
+                requiresForce: isUnmerged ? true : prev.requiresForce,
+                error: isUnmerged ? null : message,
+              }
+            : null,
+        );
+      } finally {
+        setDeleteBranchBusy(false);
+      }
+    },
+    [applyPanelPayload, callTool, currentRepoRoot, deleteBranchPrompt, followedRef, refreshState, showToast],
+  );
 
   const handlePushStash = (message: string) => {
     if (!currentRepoRoot) return;
@@ -1592,7 +1685,7 @@ export default function App() {
     if (actionTarget && (actionTarget.repo !== currentRepoRoot || actionTarget.hash !== actionCommit?.hash))
       closeActionDialog();
   }, [actionTarget, actionCommit, currentRepoRoot, closeActionDialog]);
-  const locked = busy || aiGenerating || actionBusy;
+  const locked = busy || aiGenerating || actionBusy || deleteBranchBusy;
 
   const diffFile = diffDrawer?.filePath ? filesByPath.get(diffDrawer.filePath) : undefined;
   const mixedDiff = !!(diffFile?.staged && diffFile.unstaged);
@@ -1710,6 +1803,7 @@ export default function App() {
         loadingMore={historyLoading}
         onCheckout={handleCheckoutBranch}
         onCreateBranch={handleCreateBranch}
+        onDeleteBranch={handleRequestDeleteBranch}
         onOpenStashes={() => setStashOpen(true)}
         onRevertCommit={() => void openActionDialog('revert')}
         onResetCommit={() => void openActionDialog('reset')}
@@ -1934,6 +2028,17 @@ export default function App() {
           busy={busy}
           onConfirm={() => void confirmDiscardMany()}
           onClose={() => setDiscardPrompt(null)}
+        />
+      )}
+
+      {deleteBranchPrompt && (
+        <DeleteBranchDialog
+          branch={deleteBranchPrompt.branch}
+          busy={deleteBranchBusy}
+          error={deleteBranchPrompt.error}
+          requiresForce={deleteBranchPrompt.requiresForce}
+          onConfirm={(force) => void handleConfirmDeleteBranch(force)}
+          onClose={() => setDeleteBranchPrompt(null)}
         />
       )}
 
