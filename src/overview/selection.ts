@@ -26,7 +26,13 @@ export async function prepareSelection(
   if (!diff.trim()) throw new Error('本会话暂无可提交的改动');
   return {
     diff: Buffer.from(diff).subarray(0, 14 * 1024).toString(),
-    async commit(store: PluginStore, message: string, trailer: string | undefined, staged: Set<string>) {
+    async commit(
+      store: PluginStore,
+      message: string,
+      trailer: string | undefined,
+      staged: Set<string>,
+      conversationId: string,
+    ) {
       await git(['commit', '-F', '-'], appendSessionTrailer(message, trailer) + '\n');
       const hash = (await git(['rev-parse', 'HEAD'])).trim();
       const shortHash = hash.slice(0, 8);
@@ -36,14 +42,20 @@ export async function prepareSelection(
         // the other sessions' edits. Keep those edits staged.
         const sync = files.filter(file => !(selection.has(file) && staged.has(file)));
         if (sync.length) await runGit(repo, ['--literal-pathspecs', 'reset', '-q', hash, '--', ...sync]);
-        const snapshot = store.getSnapshot(repo);
-        for (const file of files) {
-          const projected = selection.get(file);
-          if (projected && snapshot.files[file]) snapshot.files[file].lines = projected.next;
-          else delete snapshot.files[file];
-        }
-        snapshot.head = hash;
-        store.saveSnapshot(repo, snapshot);
+        await store.withRepoLock(repo, () => {
+          const wholeFiles = files.filter(file => !selection.has(file));
+          const partialFiles = files.filter(file => selection.has(file));
+          if (wholeFiles.length) store.removeSessionFiles(repo, wholeFiles);
+          if (partialFiles.length) store.removeSessionFiles(repo, partialFiles, conversationId);
+          const snapshot = store.getSnapshot(repo);
+          for (const file of files) {
+            const projected = selection.get(file);
+            if (projected && snapshot.files[file]) snapshot.files[file].lines = projected.next;
+            else delete snapshot.files[file];
+          }
+          snapshot.head = hash;
+          store.saveSnapshot(repo, snapshot);
+        });
       } catch {
         throw new Error(`已提交 ${shortHash}，同步暂存区或会话记录失败，请检查 Git 面板`);
       }

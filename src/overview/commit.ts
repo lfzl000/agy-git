@@ -164,14 +164,20 @@ export async function commitConversation(
     const trailer = prefs.includeSessionTrailer && rules.allowSessionTrailer ? conversationId : undefined;
     if (prepared) {
       await assertNoOperationInProgress(repo);
-      return await prepared.commit(store, draft.message, trailer, staged);
+      const committed = await prepared.commit(store, draft.message, trailer, staged, conversationId);
+      const after = await getRepoStatus(repo).catch(() => null);
+      return { ...committed, remainingFiles: after?.files.length ?? 0 };
     }
     const committed = await commitFiles(repo, { files, message: draft.message, sessionTrailer: trailer });
-    const snapshot = store.getSnapshot(repo);
-    for (const file of files) delete snapshot.files[file];
-    snapshot.head = committed.hash;
-    store.saveSnapshot(repo, snapshot);
-    return committed;
+    await store.withRepoLock(repo, () => {
+      store.removeSessionFiles(repo, files);
+      const snapshot = store.getSnapshot(repo);
+      for (const file of files) delete snapshot.files[file];
+      snapshot.head = committed.hash;
+      store.saveSnapshot(repo, snapshot);
+    });
+    const after = await getRepoStatus(repo).catch(() => null);
+    return { ...committed, remainingFiles: after?.files.length ?? 0 };
   } finally {
     busy.delete(repo);
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });

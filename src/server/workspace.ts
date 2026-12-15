@@ -130,6 +130,62 @@ export async function conversationWorkspace(conversationId: string) {
   }
 }
 
+/**
+ * Walk `parent_conversation_id` in Antigravity's local summaries DB so edits
+ * performed by subagents (sharing the parent workspace) are attributed to the
+ * user's root conversation rather than orphaned under a child conversation ID.
+ */
+export async function resolveRootConversationId(
+  conversationId: string,
+  appDataDir?: string,
+): Promise<string> {
+  const id = conversationId.trim();
+  const dir = (appDataDir ?? process.env.ANTIGRAVITY_APP_DATA_DIR)?.trim();
+  if (!id || !dir || !path.isAbsolute(dir) || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) {
+    return id;
+  }
+  const file = path.join(dir, 'conversation_summaries.db');
+  if (!fs.existsSync(file)) return id;
+
+  const sql = 'SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ';
+  const seen = new Set<string>([id]);
+  let current = id;
+
+  try {
+    const sqlite = await import('node:sqlite').catch(() => null);
+    if (sqlite) {
+      const db = new sqlite.DatabaseSync(file, { readOnly: true });
+      try {
+        const stmt = db.prepare(sql + '?');
+        for (let depth = 0; depth < 8; depth += 1) {
+          const row = stmt.get(current) as { parent_conversation_id?: string } | undefined;
+          const parent = typeof row?.parent_conversation_id === 'string' ? row.parent_conversation_id.trim() : '';
+          if (!parent || !/^[a-zA-Z0-9_-]{1,128}$/.test(parent) || seen.has(parent)) break;
+          seen.add(parent);
+          current = parent;
+        }
+      } finally {
+        db.close();
+      }
+      return current;
+    }
+
+    for (let depth = 0; depth < 8; depth += 1) {
+      const { stdout } = await promisify(execFile)('sqlite3', [
+        '-init', '/dev/null', '-readonly', '-json', file, sql + "'" + current + "'",
+      ], { timeout: 500, maxBuffer: 64 * 1024 });
+      const rows = JSON.parse(stdout || '[]') as Array<{ parent_conversation_id?: string }>;
+      const parent = typeof rows[0]?.parent_conversation_id === 'string' ? rows[0].parent_conversation_id.trim() : '';
+      if (!parent || !/^[a-zA-Z0-9_-]{1,128}$/.test(parent) || seen.has(parent)) break;
+      seen.add(parent);
+      current = parent;
+    }
+    return current;
+  } catch {
+    return id;
+  }
+}
+
 // The global entry point leaves the conversation page and carries no ID. Use
 // the last *user view* time, which background agent messages do not advance.
 // Only the panel uses this hint. It must never choose a target for Git writes.

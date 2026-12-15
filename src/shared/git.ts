@@ -44,16 +44,48 @@ export function toPosixRelPath(relPath: string): string {
   return relPath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
+function resolveExistingRealpath(targetPath: string): string | null {
+  let current = targetPath;
+  const tail: string[] = [];
+  for (;;) {
+    if (fs.existsSync(current)) {
+      const realCurrent = fs.realpathSync(current);
+      return tail.length > 0 ? path.join(realCurrent, ...tail.reverse()) : realCurrent;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    tail.push(path.basename(current));
+    current = parent;
+  }
+}
+
 /**
  * Ensure a relative or absolute path resolves strictly inside repoRoot (excluding .git internals).
  */
 export function assertPathInsideRepo(repoRoot: string, targetPath: string): { absPath: string; relPath: string } {
   const realRoot = fs.realpathSync(repoRoot);
-  const candidate = path.isAbsolute(targetPath)
+  let candidate = path.isAbsolute(targetPath)
     ? path.resolve(targetPath)
     : path.resolve(realRoot, targetPath);
 
-  const normalizedRel = path.relative(realRoot, candidate);
+  let normalizedRel = path.relative(realRoot, candidate);
+  if (
+    !normalizedRel ||
+    normalizedRel === '.' ||
+    normalizedRel.startsWith('..') ||
+    path.isAbsolute(normalizedRel)
+  ) {
+    // Handle symlinked repo prefixes (e.g. /tmp/... vs /private/tmp/... on macOS).
+    const resolvedCandidate = resolveExistingRealpath(candidate);
+    if (resolvedCandidate) {
+      const resolvedRel = path.relative(realRoot, resolvedCandidate);
+      if (resolvedRel && resolvedRel !== '.' && !resolvedRel.startsWith('..') && !path.isAbsolute(resolvedRel)) {
+        candidate = resolvedCandidate;
+        normalizedRel = resolvedRel;
+      }
+    }
+  }
+
   if (
     !normalizedRel ||
     normalizedRel === '.' ||

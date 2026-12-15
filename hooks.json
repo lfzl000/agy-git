@@ -4,24 +4,24 @@
       {
         "type": "command",
         "command": "./bin/agy-git-hook",
-        "timeout": 5
+        "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "command": "./bin/agy-git-hook",
-        "timeout": 5
+        "timeout": 10
       }
     ],
     "PostToolUse": [
       {
-        "matcher": "edit_file|write_file|run_command|replace_file_content|multi_replace_file_content|.*apply_edits.*|.*run_checks.*",
+        "matcher": "edit_file|write_file|write_to_file|delete_file|remove_file|rename_file|move_file|apply_patch|run_command|manage_task|call_mcp_tool|replace_file_content|multi_replace_file_content|.*apply_edits.*|.*run_checks.*|mcp_.*",
         "hooks": [
           {
             "type": "command",
             "command": "./bin/agy-git-hook",
-            "timeout": 5
+            "timeout": 10
           }
         ]
       }

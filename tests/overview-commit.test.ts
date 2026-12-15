@@ -236,6 +236,161 @@ describe('desktop overview commit', { timeout: 15000 }, () => {
     });
     await commit();
   });
+
+  it('commits all files from parallel edit_file/write_file batches without anonymous line poisoning', async () => {
+    fs.writeFileSync(path.join(repo, 'alpha.ts'), 'export const a = 1;\n');
+    fs.writeFileSync(path.join(repo, 'beta.ts'), 'export const b = 1;\n');
+    await git('add', 'alpha.ts', 'beta.ts');
+    await git('commit', '--only', '-m', 'base files', '--', 'alpha.ts', 'beta.ts');
+
+    const ctx = { conversationId: 'current', cwd: repo };
+    await handleHookPayload({ ...ctx, hookEventName: 'PreInvocation', invocationNum: 0 }, store.dataDir);
+
+    // Simulate three parallel tool calls writing to disk before any PostToolUse runs.
+    fs.writeFileSync(path.join(repo, 'alpha.ts'), 'export const a = 2;\n');
+    fs.writeFileSync(path.join(repo, 'beta.ts'), 'export const b = 2;\n');
+    fs.writeFileSync(path.join(repo, 'gamma.ts'), 'export const c = 3;\n');
+
+    await Promise.all([
+      handleHookPayload(
+        { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'alpha.ts' } } },
+        store.dataDir,
+      ),
+      handleHookPayload(
+        { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'beta.ts' } } },
+        store.dataDir,
+      ),
+      handleHookPayload(
+        { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'write_file', args: { Path: 'gamma.ts' } } },
+        store.dataDir,
+      ),
+    ]);
+
+    // Second turn edits alpha.ts again in parallel with a new delta.ts.
+    await handleHookPayload({ ...ctx, hookEventName: 'PreInvocation', invocationNum: 1 }, store.dataDir);
+    fs.writeFileSync(path.join(repo, 'alpha.ts'), 'export const a = 2;\nexport const a2 = 22;\n');
+    fs.writeFileSync(path.join(repo, 'delta.ts'), 'export const d = 4;\n');
+
+    await handleHookPayload(
+      { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'write_file', args: { Path: 'delta.ts' } } },
+      store.dataDir,
+    );
+    await handleHookPayload(
+      { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'alpha.ts' } } },
+      store.dataDir,
+    );
+
+    const result = await commit();
+    expect(result.committedFiles.sort()).toEqual(['alpha.ts', 'beta.ts', 'card.ts', 'delta.ts', 'gamma.ts']);
+    expect(result.remainingFiles).toBe(1); // other.ts remains staged for 'other'
+    expect(await git('show', 'HEAD:alpha.ts')).toBe('export const a = 2;\nexport const a2 = 22;');
+    expect(await git('show', 'HEAD:beta.ts')).toBe('export const b = 2;');
+    expect(await git('show', 'HEAD:gamma.ts')).toBe('export const c = 3;');
+    expect(await git('show', 'HEAD:delta.ts')).toBe('export const d = 4;');
+    expect(await git('diff', '--name-only')).toBe('');
+  });
+
+  it('commits files created by run_command even when edit_file finishes first in the same turn', async () => {
+    const ctx = { conversationId: 'current', cwd: repo };
+    await handleHookPayload({ ...ctx, hookEventName: 'PreInvocation', invocationNum: 0 }, store.dataDir);
+
+    fs.writeFileSync(path.join(repo, 'edited.ts'), 'export const e = 1;\n');
+    fs.writeFileSync(path.join(repo, 'generated.ts'), 'export const g = 1;\n');
+
+    await handleHookPayload(
+      { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'write_file', args: { Path: 'edited.ts' } } },
+      store.dataDir,
+    );
+    await handleHookPayload(
+      { ...ctx, hookEventName: 'PostToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'gen' } } },
+      store.dataDir,
+    );
+
+    const result = await commit();
+    expect(result.committedFiles.sort()).toEqual(['card.ts', 'edited.ts', 'generated.ts']);
+    expect(await git('show', 'HEAD:generated.ts')).toBe('export const g = 1;');
+  });
+
+  it('clears session ownership after commit so later sessions editing or deleting the same files are not blocked or omitted', async () => {
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 1;\n');
+    fs.writeFileSync(path.join(repo, 'voice.ts'), 'export const voice = true;\n');
+    await git('add', 'app.ts', 'voice.ts');
+    await git('commit', '--only', '-m', 'add app and voice', '--', 'app.ts', 'voice.ts');
+
+    // Session A modifies both files and commits via overview.
+    const ctxA = { conversationId: 'sessionA', cwd: repo };
+    await handleHookPayload({ ...ctxA, hookEventName: 'PreInvocation', invocationNum: 0 }, store.dataDir);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 2;\n');
+    fs.writeFileSync(path.join(repo, 'voice.ts'), 'export const voice = false;\n');
+    await handleHookPayload(
+      { ...ctxA, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'app.ts' } } },
+      store.dataDir,
+    );
+    await handleHookPayload(
+      { ...ctxA, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'voice.ts' } } },
+      store.dataDir,
+    );
+    await commit('sessionA');
+
+    // Session B later edits app.ts and deletes voice.ts via run_command.
+    const ctxB = { conversationId: 'sessionB', cwd: repo };
+    await handleHookPayload({ ...ctxB, hookEventName: 'PreInvocation', invocationNum: 0 }, store.dataDir);
+    fs.writeFileSync(path.join(repo, 'app.ts'), 'export const v = 3;\n');
+    fs.rmSync(path.join(repo, 'voice.ts'));
+    await handleHookPayload(
+      { ...ctxB, hookEventName: 'PostToolUse', toolCall: { name: 'edit_file', args: { Path: 'app.ts' } } },
+      store.dataDir,
+    );
+    await handleHookPayload(
+      { ...ctxB, hookEventName: 'PostToolUse', toolCall: { name: 'run_command', args: { CommandLine: 'rm voice.ts' } } },
+      store.dataDir,
+    );
+
+    const resultB = await commit('sessionB');
+    expect(resultB.committedFiles.sort()).toEqual(['app.ts', 'voice.ts']);
+    expect(await git('show', 'HEAD:app.ts')).toBe('export const v = 3;');
+    await expect(git('cat-file', '-e', 'HEAD:voice.ts')).rejects.toThrow();
+  });
+
+  it('includes files edited by a subagent when committing the parent conversation', async () => {
+    const sqlite = await import('node:sqlite').catch(() => null);
+    if (!sqlite) return;
+
+    const appDataDir = path.join(dir, 'app-data');
+    fs.mkdirSync(appDataDir, { recursive: true });
+    const db = new sqlite.DatabaseSync(path.join(appDataDir, 'conversation_summaries.db'));
+    db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, parent_conversation_id TEXT NOT NULL DEFAULT "")');
+    db.prepare('INSERT INTO conversation_summaries (conversation_id, parent_conversation_id) VALUES (?, ?)').run('current', '');
+    db.prepare('INSERT INTO conversation_summaries (conversation_id, parent_conversation_id) VALUES (?, ?)').run('sub-worker-1', 'current');
+    db.close();
+
+    await handleHookPayload(
+      {
+        hookEventName: 'PreInvocation',
+        invocationNum: 0,
+        conversationId: 'current',
+        cwd: repo,
+        artifactDirectoryPath: path.join(appDataDir, 'brain', 'current'),
+      },
+      store.dataDir,
+    );
+
+    fs.writeFileSync(path.join(repo, 'from-subagent.ts'), 'export const sub = true;\n');
+    await handleHookPayload(
+      {
+        hookEventName: 'PostToolUse',
+        conversationId: 'sub-worker-1',
+        cwd: repo,
+        artifactDirectoryPath: path.join(appDataDir, 'brain', 'sub-worker-1'),
+        toolCall: { name: 'write_file', args: { Path: 'from-subagent.ts' } },
+      },
+      store.dataDir,
+    );
+
+    const result = await commit('current');
+    expect(result.committedFiles.sort()).toEqual(['card.ts', 'from-subagent.ts']);
+    expect(await git('show', 'HEAD:from-subagent.ts')).toBe('export const sub = true;');
+  });
 });
 
 it('only attaches to local Antigravity conversation pages', () => {

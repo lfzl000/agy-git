@@ -28,6 +28,17 @@ export interface RepoSnapshot {
 }
 
 const MAX_RECENT_REPOS = 12;
+const REPO_LOCK_TIMEOUT_MS = 4000;
+const REPO_LOCK_STALE_MS = 10_000;
+const inProcessRepoLocks = new Map<string, Promise<void>>();
+
+function normalizeRelPath(relPath: string): string {
+  return relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export function resolveDataDir(explicitDataDir?: string): string {
   if (explicitDataDir && explicitDataDir.trim()) {
@@ -98,6 +109,76 @@ export class PluginStore {
 
   private draftPath(repoRoot: string): string {
     return path.join(this.repoDir(repoRoot), 'draft.json');
+  }
+
+  private lockPath(repoRoot: string): string {
+    return path.join(this.repoDir(repoRoot), '.lock');
+  }
+
+  /**
+   * Serialize read-modify-write operations on a repository's session/snapshot
+   * files both within the current process and across concurrent hook processes.
+   * Fails open after timeout so a crashed process never blocks the agent loop.
+   */
+  async withRepoLock<T>(repoRoot: string, fn: () => Promise<T> | T): Promise<T> {
+    const lockFile = this.lockPath(repoRoot);
+    const prev = inProcessRepoLocks.get(lockFile) ?? Promise.resolve();
+    let releaseInProcess!: () => void;
+    const current = new Promise<void>((resolve) => {
+      releaseInProcess = resolve;
+    });
+    const tail = prev.then(() => current);
+    inProcessRepoLocks.set(lockFile, tail);
+    await prev;
+
+    let acquired = false;
+    let fd: number | null = null;
+    try {
+      fs.mkdirSync(path.dirname(lockFile), { recursive: true });
+      const deadline = Date.now() + REPO_LOCK_TIMEOUT_MS;
+      while (Date.now() < deadline) {
+        try {
+          fd = fs.openSync(lockFile, 'wx', 0o600);
+          fs.writeFileSync(fd, `${process.pid}:${Date.now()}\n`);
+          acquired = true;
+          break;
+        } catch (err: unknown) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code !== 'EEXIST') break;
+          try {
+            const stat = fs.statSync(lockFile);
+            if (Date.now() - stat.mtimeMs > REPO_LOCK_STALE_MS) {
+              fs.rmSync(lockFile, { force: true });
+              continue;
+            }
+          } catch {
+            // Lock disappeared between open and stat; retry immediately.
+            continue;
+          }
+          await sleepMs(12 + Math.floor(Math.random() * 18));
+        }
+      }
+      return await fn();
+    } finally {
+      if (fd !== null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close failure on cleanup.
+        }
+      }
+      if (acquired) {
+        try {
+          fs.rmSync(lockFile, { force: true });
+        } catch {
+          // Ignore unlink failure on cleanup.
+        }
+      }
+      releaseInProcess();
+      if (inProcessRepoLocks.get(lockFile) === tail) {
+        inProcessRepoLocks.delete(lockFile);
+      }
+    }
   }
 
   getRuntime(): RuntimeState {
@@ -355,6 +436,56 @@ export class PluginStore {
     }
 
     writeJsonAtomic(this.sessionsPath(repoRoot), all);
+  }
+
+  /**
+   * Remove tracked file ownership after files are committed or discarded.
+   * When `conversationId` is given, only that session's claim is removed
+   * (preserving other sessions' uncommitted line edits in a shared file).
+   */
+  removeSessionFiles(repoRoot: string, relFiles: string[], conversationId?: string): boolean {
+    if (relFiles.length === 0) return false;
+    const all = this.getSessions(repoRoot);
+    const targets = new Set(relFiles.map(normalizeRelPath).filter(Boolean));
+    if (targets.size === 0) return false;
+
+    let changed = false;
+    for (const [convId, session] of Object.entries(all)) {
+      if (conversationId && convId !== conversationId) continue;
+      for (const file of targets) {
+        if (Object.prototype.hasOwnProperty.call(session.files, file)) {
+          delete session.files[file];
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      writeJsonAtomic(this.sessionsPath(repoRoot), all);
+    }
+    return changed;
+  }
+
+  /**
+   * Remove stale file ownership for paths that are currently clean in `git status`.
+   * Prevents already-committed files from falsely appearing as shared when a
+   * later session edits or deletes them.
+   */
+  pruneCleanSessionFiles(repoRoot: string, dirtyPaths: ReadonlySet<string>): boolean {
+    const all = this.getSessions(repoRoot);
+    let changed = false;
+    for (const session of Object.values(all)) {
+      for (const file of Object.keys(session.files)) {
+        if (!dirtyPaths.has(file)) {
+          delete session.files[file];
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      writeJsonAtomic(this.sessionsPath(repoRoot), all);
+    }
+    return changed;
   }
 
   getSnapshot(repoRoot: string): RepoSnapshot {

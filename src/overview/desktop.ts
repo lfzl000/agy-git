@@ -92,13 +92,20 @@ async function attach(socket: WebSocket, store: PluginStore) {
     try {
       const result = await commitConversation(store, id, progress,
         async () => await evaluate('agyGit.pending()') === id);
+      const count = result.committedFiles.length;
+      const remaining = result.remainingFiles ?? 0;
+      const summary = locale === 'en'
+        ? remaining > 0
+          ? `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}, ${remaining} other uncommitted) · ${result.subject}`
+          : `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}) · ${result.subject}`
+        : remaining > 0
+          ? `已提交 ${result.shortHash}（${count} 个文件，另有 ${remaining} 个未归属或其他会话改动）· ${result.subject}`
+          : `已提交 ${result.shortHash}（${count} 个文件）· ${result.subject}`;
       feedback = {
         id,
         action,
         state: 'success',
-        text: locale === 'en'
-          ? `Committed ${result.shortHash} · ${result.subject}`
-          : `已提交 ${result.shortHash} · ${result.subject}`,
+        text: summary,
       };
     } catch (error) {
       const text = error instanceof Error ? error.message : (locale === 'en' ? 'Commit failed' : '提交失败');

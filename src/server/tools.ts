@@ -28,6 +28,7 @@ import {
   pushStash,
   resetToCommit,
   revertCommit,
+  runGit,
   stageAll,
   stageFiles,
   unstageAll,
@@ -901,6 +902,30 @@ function summarizePanelText(data: PanelData): string {
   ].join('\n');
 }
 
+async function syncRepoTrackingAfterGitWrite(store: PluginStore, repoRoot: string): Promise<void> {
+  await store.withRepoLock(repoRoot, async () => {
+    const status = await getRepoStatus(repoRoot);
+    const head = status.isInitialCommit ? '' : (await runGit(repoRoot, ['rev-parse', 'HEAD'])).stdout.trim();
+    const dirtyPaths = new Set(status.files.map((f) => f.path));
+    store.pruneCleanSessionFiles(repoRoot, dirtyPaths);
+
+    const prev = store.getSnapshot(repoRoot);
+    const headChanged = prev.head !== undefined && prev.head !== head;
+    const nextFiles: typeof prev.files = Object.create(null);
+    for (const [relPath, info] of Object.entries(prev.files)) {
+      if (!dirtyPaths.has(relPath)) continue;
+      nextFiles[relPath] = headChanged
+        ? { status: info.status, mtimeMs: info.mtimeMs, size: info.size }
+        : info;
+    }
+    store.saveSnapshot(repoRoot, {
+      head,
+      updatedAt: new Date().toISOString(),
+      files: nextFiles,
+    });
+  });
+}
+
 export async function handleToolCall(
   store: PluginStore,
   name: string,
@@ -1455,6 +1480,7 @@ export async function handleToolCall(
       });
 
       store.saveDraft(repoRoot, null);
+      await syncRepoTrackingAfterGitWrite(store, repoRoot).catch(() => undefined);
       const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
 
       return {
@@ -1651,6 +1677,7 @@ export async function handleToolCall(
       }
       const hash = String(rawArgs.hash ?? '');
       const result = await revertCommit(repoRoot, hash);
+      await syncRepoTrackingAfterGitWrite(store, repoRoot).catch(() => undefined);
       const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [
@@ -1684,6 +1711,7 @@ export async function handleToolCall(
       }
       const hash = String(rawArgs.hash ?? '');
       const result = await resetToCommit(repoRoot, hash, mode, Array.isArray(rawArgs.expectedLoss) ? rawArgs.expectedLoss.map(String) : undefined);
+      await syncRepoTrackingAfterGitWrite(store, repoRoot).catch(() => undefined);
       const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       const lost =
         result.lostFiles.length > 0 ? `，丢弃了 ${result.lostFiles.length} 个文件的未提交改动` : '';
@@ -1784,6 +1812,7 @@ export async function handleToolCall(
         : [];
       const side = rawArgs.side === 'all' ? 'all' : 'worktree';
       await discardFiles(repoRoot, files, { side });
+      await syncRepoTrackingAfterGitWrite(store, repoRoot).catch(() => undefined);
       const panelData = await buildPanelData(store, { repoPath: repoRoot, ctx });
       return {
         content: [

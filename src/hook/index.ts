@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveRootConversationId } from '../server/workspace.js';
 import {
   assertPathInsideRepo,
   findRepoRoot,
@@ -8,6 +9,7 @@ import {
 } from '../shared/git.js';
 import { observeLines } from '../shared/line-history.js';
 import { PluginStore, type RepoSnapshot, type SnapshotFileInfo } from '../shared/store.js';
+import type { GitFileEntry } from '../shared/types.js';
 
 export interface HookToolCall {
   id?: string;
@@ -25,6 +27,7 @@ export interface HookPayload {
   artifactDirectoryPath?: string;
   modelName?: string;
   lastUserInput?: string;
+  invocationNum?: number;
   toolCall?: HookToolCall;
   error?: string;
 }
@@ -32,47 +35,250 @@ export interface HookPayload {
 const EXPLICIT_FILE_TOOLS = new Set([
   'edit_file',
   'write_file',
+  'write_to_file',
+  'delete_file',
+  'remove_file',
+  'rename_file',
+  'move_file',
   'replace_file_content',
   'multi_replace_file_content',
 ]);
 
-async function captureRepoSnapshot(
-  repoRoot: string, prev: RepoSnapshot, owner = '', targets?: Set<string>,
+const EXPLICIT_PATH_KEYS = [
+  'Path',
+  'path',
+  'TargetFile',
+  'targetFile',
+  'filePath',
+  'SourcePath',
+  'sourcePath',
+  'DestPath',
+  'destPath',
+  'OldPath',
+  'oldPath',
+  'NewPath',
+  'newPath',
+  'from',
+  'to',
+];
+
+const LINE_HISTORY_MAX_FILE_BYTES = 1024 * 1024;
+const LINE_HISTORY_TOTAL_BUDGET_BYTES = 4 * 1024 * 1024;
+const LINE_HISTORY_DEADLINE_MS = 2500;
+
+function statFileEntry(repoRoot: string, entry: GitFileEntry): SnapshotFileInfo {
+  const absPath = path.join(repoRoot, entry.path);
+  let mtimeMs = -1;
+  let size = -1;
+  try {
+    const st = fs.lstatSync(absPath);
+    mtimeMs = st.mtimeMs;
+    size = st.size;
+  } catch {
+    // Deleted or unreadable entry keeps sentinel -1.
+  }
+  return {
+    status: entry.statusCode,
+    mtimeMs,
+    size,
+  };
+}
+
+function isSameHead(prev: RepoSnapshot, head: string): boolean {
+  return prev.head !== undefined && prev.head === head;
+}
+
+function stripStaleLines(info: SnapshotFileInfo): SnapshotFileInfo {
+  return {
+    status: info.status,
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+  };
+}
+
+function entryChangedFromPrev(prevInfo: SnapshotFileInfo | undefined, currInfo: SnapshotFileInfo): boolean {
+  return (
+    !prevInfo ||
+    prevInfo.status !== currInfo.status ||
+    prevInfo.mtimeMs !== currInfo.mtimeMs ||
+    prevInfo.size !== currInfo.size
+  );
+}
+
+async function readHeadHash(repoRoot: string, isInitialCommit: boolean): Promise<string> {
+  return isInitialCommit ? '' : (await runGit(repoRoot, ['rev-parse', 'HEAD'])).stdout.trim();
+}
+
+/**
+ * Full-repo baseline snapshot (`SessionStart` / `PreInvocation(0)`):
+ * records current dirty files with anonymous owner `''` while preserving
+ * existing line history for unchanged files on the same HEAD.
+ */
+async function captureBaselineSnapshot(
+  repoRoot: string,
+  prev: RepoSnapshot,
+  summary: { isInitialCommit: boolean; files: GitFileEntry[] },
 ): Promise<RepoSnapshot> {
-  const summary = await getRepoStatus(repoRoot);
-  const head = summary.isInitialCommit ? '' : (await runGit(repoRoot, ['rev-parse', 'HEAD'])).stdout.trim();
+  const head = await readHeadHash(repoRoot, summary.isInitialCommit);
+  const sameHead = isSameHead(prev, head);
   const files: Record<string, SnapshotFileInfo> = Object.create(null);
-  let budget = 4 * 1024 * 1024;
-  const deadline = Date.now() + 2500;
+  let budget = LINE_HISTORY_TOTAL_BUDGET_BYTES;
+  const deadline = Date.now() + LINE_HISTORY_DEADLINE_MS;
 
   for (const entry of summary.files) {
-    const absPath = path.join(repoRoot, entry.path);
-    let mtimeMs = -1;
-    let size = -1;
-    try {
-      const st = fs.lstatSync(absPath);
-      mtimeMs = st.mtimeMs;
-      size = st.size;
-    } catch {
-      // Deleted or unreadable entry keeps sentinel -1.
-    }
-    files[entry.path] = {
-      status: entry.statusCode,
-      mtimeMs,
-      size,
-    };
+    const info = statFileEntry(repoRoot, entry);
+    files[entry.path] = info;
     const old = prev.files[entry.path];
-    const writer = !targets || targets.has(entry.path) ? owner : '';
-    if (old?.lines && old.mtimeMs === mtimeMs && old.size === size && !(writer && targets)) {
-      files[entry.path].lines = old.lines;
-    } else if (size >= 0 && size <= budget && Date.now() < deadline) {
-      budget -= size;
+    if (sameHead && old?.lines && old.mtimeMs === info.mtimeMs && old.size === info.size) {
+      info.lines = old.lines;
+    } else if (
+      info.size >= 0 &&
+      info.size <= LINE_HISTORY_MAX_FILE_BYTES &&
+      info.size <= budget &&
+      Date.now() < deadline
+    ) {
       try {
-        files[entry.path].lines = await observeLines(
-          repoRoot, entry.path, entry.untracked, old?.lines, writer, !old && prev.head === head,
+        info.lines = await observeLines(
+          repoRoot,
+          entry.path,
+          entry.untracked,
+          sameHead ? old?.lines : undefined,
+          '',
+          !old && sameHead,
         );
+        budget -= info.size;
       } catch {
-        // Unsupported/binary files retain file-level tracking only.
+        // Unsupported/binary files retain file-level tracking only; do not burn budget.
+      }
+    }
+  }
+
+  return {
+    head,
+    updatedAt: new Date().toISOString(),
+    files,
+  };
+}
+
+/**
+ * Targeted snapshot update for explicit file tools (`edit_file`, `write_file`, etc.).
+ * Leaves non-target dirty files untouched in `prev.files` so sibling parallel tool
+ * calls in the same turn are neither poisoned with anonymous owner `''` nor
+ * swallowed before a concurrent `run_command` hook can diff them.
+ */
+async function updateSnapshotTargets(
+  repoRoot: string,
+  prev: RepoSnapshot,
+  summary: { isInitialCommit: boolean; files: GitFileEntry[] },
+  owner: string,
+  targets: Set<string>,
+): Promise<RepoSnapshot> {
+  const head = await readHeadHash(repoRoot, summary.isInitialCommit);
+  const sameHead = isSameHead(prev, head);
+  const summaryByPath = new Map(summary.files.map((e) => [e.path, e]));
+  const files: Record<string, SnapshotFileInfo> = Object.create(null);
+
+  for (const [relPath, oldInfo] of Object.entries(prev.files)) {
+    if (targets.has(relPath) || !summaryByPath.has(relPath)) continue;
+    files[relPath] = sameHead ? oldInfo : stripStaleLines(oldInfo);
+  }
+
+  let budget = LINE_HISTORY_TOTAL_BUDGET_BYTES;
+  const deadline = Date.now() + LINE_HISTORY_DEADLINE_MS;
+
+  for (const relPath of targets) {
+    const entry = summaryByPath.get(relPath);
+    if (!entry) continue;
+    const info = statFileEntry(repoRoot, entry);
+    files[entry.path] = info;
+    const old = prev.files[entry.path];
+    if (
+      info.size >= 0 &&
+      info.size <= LINE_HISTORY_MAX_FILE_BYTES &&
+      info.size <= budget &&
+      Date.now() < deadline
+    ) {
+      try {
+        info.lines = await observeLines(
+          repoRoot,
+          entry.path,
+          entry.untracked,
+          sameHead ? old?.lines : undefined,
+          owner,
+          !old && sameHead,
+        );
+        budget -= info.size;
+      } catch {
+        // Unsupported/binary files retain file-level tracking only; do not burn budget.
+      }
+    }
+  }
+
+  return {
+    head,
+    updatedAt: new Date().toISOString(),
+    files,
+  };
+}
+
+/**
+ * Diff-based snapshot capture for commands / MCP tools that may modify arbitrary files.
+ * Computes the changed file list immediately via fast `lstatSync`, invokes `onChanged`
+ * (to persist `sessions.json` before any slow line-history work), and then observes
+ * line history only for the files that actually changed.
+ */
+async function captureDiffSnapshot(
+  repoRoot: string,
+  prev: RepoSnapshot,
+  summary: { isInitialCommit: boolean; files: GitFileEntry[] },
+  owner: string,
+  onChanged: (changedFiles: string[]) => void,
+): Promise<RepoSnapshot> {
+  const head = await readHeadHash(repoRoot, summary.isInitialCommit);
+  const sameHead = isSameHead(prev, head);
+  const files: Record<string, SnapshotFileInfo> = Object.create(null);
+  const changedEntries: GitFileEntry[] = [];
+
+  for (const entry of summary.files) {
+    const info = statFileEntry(repoRoot, entry);
+    files[entry.path] = info;
+    const old = prev.files[entry.path];
+    if (entryChangedFromPrev(old, info)) {
+      changedEntries.push(entry);
+    } else if (sameHead && old?.lines) {
+      info.lines = old.lines;
+    }
+  }
+
+  const changedPaths = changedEntries.map((e) => e.path);
+  if (changedPaths.length > 0) {
+    onChanged(changedPaths);
+  }
+
+  let budget = LINE_HISTORY_TOTAL_BUDGET_BYTES;
+  const deadline = Date.now() + LINE_HISTORY_DEADLINE_MS;
+
+  for (const entry of changedEntries) {
+    const info = files[entry.path];
+    const old = prev.files[entry.path];
+    if (
+      info.size >= 0 &&
+      info.size <= LINE_HISTORY_MAX_FILE_BYTES &&
+      info.size <= budget &&
+      Date.now() < deadline
+    ) {
+      try {
+        info.lines = await observeLines(
+          repoRoot,
+          entry.path,
+          entry.untracked,
+          sameHead ? old?.lines : undefined,
+          owner,
+          !old && sameHead,
+        );
+        budget -= info.size;
+      } catch {
+        // Unsupported/binary files retain file-level tracking only; do not burn budget.
       }
     }
   }
@@ -95,7 +301,7 @@ function extractExplicitFilePaths(
   const toolCwd = typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : baseCwd;
 
   if (EXPLICIT_FILE_TOOLS.has(toolName)) {
-    for (const key of ['Path', 'path', 'TargetFile', 'targetFile', 'filePath']) {
+    for (const key of EXPLICIT_PATH_KEYS) {
       const val = args[key];
       if (typeof val === 'string' && val.trim()) {
         collected.push(path.isAbsolute(val) ? val : path.resolve(toolCwd, val));
@@ -127,20 +333,41 @@ function extractExplicitFilePaths(
   return collected;
 }
 
-function diffSnapshots(prev: RepoSnapshot, curr: RepoSnapshot): string[] {
-  const changed: string[] = [];
-  for (const [relPath, currInfo] of Object.entries(curr.files)) {
-    const prevInfo = prev.files[relPath];
-    if (
-      !prevInfo ||
-      prevInfo.status !== currInfo.status ||
-      prevInfo.mtimeMs !== currInfo.mtimeMs ||
-      prevInfo.size !== currInfo.size
-    ) {
-      changed.push(relPath);
+function isSnapshotDiffTool(toolName: string, args: Record<string, unknown> | undefined): boolean {
+  if (!toolName) return false;
+  if (toolName.startsWith('mcp_agy-git_')) return false;
+  if (toolName === 'call_mcp_tool') {
+    const serverName = typeof args?.ServerName === 'string' ? args.ServerName.trim() : '';
+    if (serverName === 'agy-git_git') return false;
+    return true;
+  }
+  return (
+    toolName === 'run_command' ||
+    toolName === 'manage_task' ||
+    toolName === 'apply_patch' ||
+    toolName.includes('run_checks') ||
+    toolName.startsWith('mcp_')
+  );
+}
+
+function inferAppDataDir(payload: HookPayload, conversationId: string): string | undefined {
+  const artifactDir = payload.artifactDirectoryPath?.trim();
+  if (artifactDir && path.isAbsolute(artifactDir)) {
+    const parent = path.dirname(artifactDir);
+    if (path.basename(artifactDir) === conversationId && path.basename(parent) === 'brain') {
+      return path.dirname(parent);
     }
   }
-  return changed;
+  const transcriptPath = payload.transcriptPath?.trim();
+  if (transcriptPath && path.isAbsolute(transcriptPath)) {
+    const marker = `${path.sep}brain${path.sep}${conversationId}${path.sep}`;
+    const idx = transcriptPath.indexOf(marker);
+    if (idx > 0) {
+      return transcriptPath.slice(0, idx);
+    }
+  }
+  const envDir = process.env.ANTIGRAVITY_APP_DATA_DIR?.trim();
+  return envDir && path.isAbsolute(envDir) ? envDir : undefined;
 }
 
 export async function handleHookPayload(
@@ -149,7 +376,11 @@ export async function handleHookPayload(
 ): Promise<Record<string, never>> {
   const store = new PluginStore(explicitDataDir);
   const eventName = payload.hookEventName ?? '';
-  const conversationId = payload.conversationId?.trim();
+  const rawConversationId = payload.conversationId?.trim();
+  const conversationId = rawConversationId
+    ? await resolveRootConversationId(rawConversationId, inferAppDataDir(payload, rawConversationId))
+    : undefined;
+  const isSubagent = Boolean(rawConversationId && conversationId && conversationId !== rawConversationId);
 
   // The hook process may start in the plugin checkout. Only use paths supplied
   // by the host, which can legitimately include this checkout during development.
@@ -179,23 +410,47 @@ export async function handleHookPayload(
     return {};
   }
 
+  const sessionMeta = isSubagent
+    ? {}
+    : {
+        lastUserInput: payload.lastUserInput,
+        transcriptPath: payload.transcriptPath,
+      };
+
   if (eventName === 'SessionStart') {
-    store.upsertSessionMeta(repoRoot, conversationId, {
-      transcriptPath: payload.transcriptPath,
-      firstUserInput: payload.lastUserInput,
+    await store.withRepoLock(repoRoot, async () => {
+      if (!isSubagent) {
+        store.upsertSessionMeta(repoRoot, conversationId, {
+          transcriptPath: payload.transcriptPath,
+          firstUserInput: payload.lastUserInput,
+        });
+      }
+      const summary = await getRepoStatus(repoRoot);
+      store.pruneCleanSessionFiles(repoRoot, new Set(summary.files.map((f) => f.path)));
+      if (!isSubagent) {
+        const snapshot = await captureBaselineSnapshot(repoRoot, store.getSnapshot(repoRoot), summary);
+        store.saveSnapshot(repoRoot, snapshot);
+      }
     });
-    const snapshot = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot));
-    store.saveSnapshot(repoRoot, snapshot);
     return {};
   }
 
   if (eventName === 'PreInvocation') {
-    store.upsertSessionMeta(repoRoot, conversationId, {
-      lastUserInput: payload.lastUserInput,
-      transcriptPath: payload.transcriptPath,
+    const isTurnStart = payload.invocationNum === undefined || payload.invocationNum === 0;
+    await store.withRepoLock(repoRoot, async () => {
+      if (!isSubagent) {
+        store.upsertSessionMeta(repoRoot, conversationId, sessionMeta);
+      }
+      // Only take an anonymous baseline snapshot at the start of a top-level user turn.
+      // Mid-turn PreInvocation (invocationNum > 0) and subagent invocations must not
+      // absorb in-flight or background tool edits into the anonymous owner `''`.
+      if (isTurnStart && !isSubagent) {
+        const summary = await getRepoStatus(repoRoot);
+        store.pruneCleanSessionFiles(repoRoot, new Set(summary.files.map((f) => f.path)));
+        const snapshot = await captureBaselineSnapshot(repoRoot, store.getSnapshot(repoRoot), summary);
+        store.saveSnapshot(repoRoot, snapshot);
+      }
     });
-    const snapshot = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot));
-    store.saveSnapshot(repoRoot, snapshot);
     return {};
   }
 
@@ -214,30 +469,63 @@ export async function handleHookPayload(
           // Ignore edits outside the active git repository (e.g. artifacts directory).
         }
       }
-      if (relFiles.length > 0) {
-        store.recordSessionFiles(repoRoot, conversationId, relFiles, {
-          toolName,
-          lastUserInput: payload.lastUserInput,
-          transcriptPath: payload.transcriptPath,
-        });
+      if (relFiles.length === 0) {
+        return {};
       }
-      const nextSnap = await captureRepoSnapshot(repoRoot, store.getSnapshot(repoRoot), conversationId, new Set(relFiles));
-      store.saveSnapshot(repoRoot, nextSnap);
+      const targetSet = new Set(relFiles);
+      await store.withRepoLock(repoRoot, async () => {
+        const prevSnap = store.getSnapshot(repoRoot);
+        const summary = await getRepoStatus(repoRoot);
+        const summaryByPath = new Map(summary.files.map((f) => [f.path, f]));
+        store.pruneCleanSessionFiles(repoRoot, new Set(summaryByPath.keys()));
+
+        // If an explicit file tool failed with an error, only claim files that
+        // actually changed on disk relative to the previous snapshot.
+        const filesToRecord = payload.error
+          ? relFiles.filter((relPath) => {
+              const entry = summaryByPath.get(relPath);
+              if (!entry) return false;
+              return entryChangedFromPrev(prevSnap.files[relPath], statFileEntry(repoRoot, entry));
+            })
+          : relFiles;
+
+        if (filesToRecord.length > 0) {
+          store.recordSessionFiles(repoRoot, conversationId, filesToRecord, {
+            toolName,
+            ...sessionMeta,
+          });
+        }
+        const nextSnap = await updateSnapshotTargets(
+          repoRoot,
+          prevSnap,
+          summary,
+          conversationId,
+          payload.error ? new Set(filesToRecord) : targetSet,
+        );
+        store.saveSnapshot(repoRoot, nextSnap);
+      });
       return {};
     }
 
-    if (toolName === 'run_command' || toolName.includes('run_checks')) {
-      const prevSnap = store.getSnapshot(repoRoot);
-      const currSnap = await captureRepoSnapshot(repoRoot, prevSnap, conversationId);
-      const changedFiles = diffSnapshots(prevSnap, currSnap);
-      if (changedFiles.length > 0) {
-        store.recordSessionFiles(repoRoot, conversationId, changedFiles, {
-          toolName,
-          lastUserInput: payload.lastUserInput,
-          transcriptPath: payload.transcriptPath,
-        });
-      }
-      store.saveSnapshot(repoRoot, currSnap);
+    if (isSnapshotDiffTool(toolName, payload.toolCall?.args)) {
+      await store.withRepoLock(repoRoot, async () => {
+        const prevSnap = store.getSnapshot(repoRoot);
+        const summary = await getRepoStatus(repoRoot);
+        store.pruneCleanSessionFiles(repoRoot, new Set(summary.files.map((f) => f.path)));
+        const currSnap = await captureDiffSnapshot(
+          repoRoot,
+          prevSnap,
+          summary,
+          conversationId,
+          (changedFiles) => {
+            store.recordSessionFiles(repoRoot, conversationId, changedFiles, {
+              toolName,
+              ...sessionMeta,
+            });
+          },
+        );
+        store.saveSnapshot(repoRoot, currSnap);
+      });
       return {};
     }
   }
