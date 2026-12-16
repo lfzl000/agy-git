@@ -377,7 +377,7 @@ export default function App() {
   showToastRef.current = showToast;
 
   useEffect(() => {
-    const app = new McpApp({ name: 'agy-git', version: '0.2.0' }, {});
+    const app = new McpApp({ name: 'agy-git', version: '0.3.0' }, {});
     appRef.current = app;
 
     app.ontoolinput = ({ arguments: args }) => {
