@@ -448,8 +448,11 @@ describe('serialized composer badge DOM behavior', () => {
     ]);
 
     const commitBtn = body.querySelector('[data-testid="agy-git-quick-commit"]')!;
+    const commitAllBtn = body.querySelector('[data-testid="agy-git-quick-commit-all"]')!;
     const pushBtn = body.querySelector('[data-testid="agy-git-quick-push"]')!;
     expect(actionsRow?.getAttribute('role')).toBe('group');
+    expect(root?.children[1]).toBe(commitAllBtn);
+    expect(commitAllBtn.textContent).toBe('提交所有修改');
     expect(pushBtn.textContent).toBe('推送');
     expect(pushBtn.style.background ?? '').not.toContain('11%');
 
@@ -463,29 +466,65 @@ describe('serialized composer badge DOM behavior', () => {
     expect(api.tick(undefined, 'zh', null).intent).toBe('');
     expect(pushBtn.style.background).toBe('transparent');
 
-    // Trusted click queues a push intent and disables both buttons.
+    // Trusted click on commitAll queues commitAll and disables all three action buttons.
+    commitAllBtn.onclick?.({ isTrusted: false, preventDefault: () => {}, stopPropagation: () => {} });
+    expect(api.tick(undefined, 'zh', null).intent).toBe('');
+    commitAllBtn.onclick?.({ isTrusted: true, preventDefault: () => {}, stopPropagation: () => {} });
+    expect(commitBtn.disabled).toBe(true);
+    expect(commitAllBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+    expect(commitAllBtn.textContent).toBe('正在检查改动…');
+
+    const commitAllTick = api.tick(undefined, 'zh', null);
+    expect(commitAllTick.intent).toBe('conv-1');
+    expect(commitAllTick.action).toBe('commitAll');
+    expect(commitBtn.disabled).toBe(true);
+    expect(commitAllBtn.disabled).toBe(true);
+    expect(pushBtn.disabled).toBe(true);
+
+    // While commitAll is in-flight, labels reflect the active action in both locales.
+    api.tick({ id: 'conv-1', action: 'commitAll', state: 'busy', text: 'main · 正在提交全部 3 个文件…' }, 'zh', null);
+    expect(commitBtn.textContent).toBe('生成并提交本会话改动');
+    expect(commitAllBtn.textContent).toBe('正在提交所有修改…');
+    api.tick({ id: 'conv-1', action: 'commitAll', state: 'busy', text: 'main · Committing all 3 files…' }, 'en', null);
+    expect(commitAllBtn.textContent).toBe('Committing all…');
+
+    // After commitAll succeeds, buttons re-enable and push highlights softly.
+    api.tick({ id: 'conv-1', action: 'commitAll', state: 'success', text: 'Committed all abc1234 (3 files)' }, 'en', null);
+    expect(commitAllBtn.textContent).toBe('Commit All Changes');
+    expect(commitBtn.disabled).toBe(false);
+    expect(commitAllBtn.disabled).toBe(false);
+    expect(pushBtn.disabled).toBe(false);
+    expect(pushBtn.style.background).toContain('11%');
+
+    // Trusted click queues a push intent and disables all buttons.
     pushBtn.onclick?.({ isTrusted: true, preventDefault: () => {}, stopPropagation: () => {} });
     expect(commitBtn.disabled).toBe(true);
+    expect(commitAllBtn.disabled).toBe(true);
     expect(pushBtn.disabled).toBe(true);
-    expect(pushBtn.textContent).toBe('推送中…');
+    expect(pushBtn.textContent).toBe('Pushing…');
 
     const queuedTick = api.tick(undefined, 'zh', null);
     expect(queuedTick.intent).toBe('conv-1');
     expect(queuedTick.action).toBe('push');
     expect(commitBtn.disabled).toBe(true);
+    expect(commitAllBtn.disabled).toBe(true);
     expect(pushBtn.disabled).toBe(true);
 
     // While push is in-flight, English locale updates labels cleanly.
     api.tick({ id: 'conv-1', action: 'push', state: 'busy', text: 'main · Pushing…' }, 'en', null);
     expect(commitBtn.textContent).toBe('Commit Session Changes');
+    expect(commitAllBtn.textContent).toBe('Commit All Changes');
     expect(pushBtn.textContent).toBe('Pushing…');
     expect(commitBtn.disabled).toBe(true);
+    expect(commitAllBtn.disabled).toBe(true);
     expect(pushBtn.disabled).toBe(true);
 
-    // Once push finishes, both buttons re-enable with idle English labels.
+    // Once push finishes, all buttons re-enable with idle English labels.
     api.tick({ id: 'conv-1', action: 'push', state: 'success', text: 'Pushed main (1 commit)' }, 'en', null);
     expect(pushBtn.textContent).toBe('Push');
     expect(commitBtn.disabled).toBe(false);
+    expect(commitAllBtn.disabled).toBe(false);
     expect(pushBtn.disabled).toBe(false);
     expect(pushBtn.style.background).toBe('transparent');
   });

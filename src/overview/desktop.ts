@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { installButton, type Feedback, type OverviewAction, type TickResult } from './button.js';
-import { commitConversation, pushConversation } from './commit.js';
+import { commitAllChanges, commitConversation, pushConversation } from './commit.js';
 import { createComposerRepoTracker } from './repo-info.js';
 import { PluginStore } from '../shared/store.js';
 import { normalizeLocale } from '../shared/types.js';
@@ -90,17 +90,27 @@ async function attach(socket: WebSocket, store: PluginStore) {
     }
     progress(locale === 'en' ? 'Checking changes…' : '正在检查改动…');
     try {
-      const result = await commitConversation(store, id, progress,
-        async () => await evaluate('agyGit.pending()') === id);
+      const stillCurrent = async () => await evaluate('agyGit.pending()') === id;
+      const result = action === 'commitAll'
+        ? await commitAllChanges(store, id, progress, stillCurrent)
+        : await commitConversation(store, id, progress, stillCurrent);
       const count = result.committedFiles.length;
       const remaining = result.remainingFiles ?? 0;
-      const summary = locale === 'en'
-        ? remaining > 0
-          ? `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}, ${remaining} other uncommitted) · ${result.subject}`
-          : `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}) · ${result.subject}`
-        : remaining > 0
-          ? `已提交 ${result.shortHash}（${count} 个文件，另有 ${remaining} 个未归属或其他会话改动）· ${result.subject}`
-          : `已提交 ${result.shortHash}（${count} 个文件）· ${result.subject}`;
+      const summary = action === 'commitAll'
+        ? locale === 'en'
+          ? remaining > 0
+            ? `Committed all ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}, ${remaining} remaining) · ${result.subject}`
+            : `Committed all ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}) · ${result.subject}`
+          : remaining > 0
+            ? `已提交全部修改 ${result.shortHash}（${count} 个文件，另有 ${remaining} 个剩余改动）· ${result.subject}`
+            : `已提交全部修改 ${result.shortHash}（${count} 个文件）· ${result.subject}`
+        : locale === 'en'
+          ? remaining > 0
+            ? `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}, ${remaining} other uncommitted) · ${result.subject}`
+            : `Committed ${result.shortHash} (${count} ${count === 1 ? 'file' : 'files'}) · ${result.subject}`
+          : remaining > 0
+            ? `已提交 ${result.shortHash}（${count} 个文件，另有 ${remaining} 个未归属或其他会话改动）· ${result.subject}`
+            : `已提交 ${result.shortHash}（${count} 个文件）· ${result.subject}`;
       feedback = {
         id,
         action,
@@ -113,6 +123,8 @@ async function attach(socket: WebSocket, store: PluginStore) {
     }
     hideAt = Date.now() + 15000;
   }
+  const parseAction = (action?: OverviewAction): OverviewAction =>
+    action === 'push' ? 'push' : action === 'commitAll' ? 'commitAll' : 'commit';
   while (socket.readyState === WebSocket.OPEN) {
     if (feedback?.state !== 'busy' && Date.now() > hideAt) feedback = undefined;
     const locale = normalizeLocale(store.getPrefs().locale);
@@ -121,7 +133,7 @@ async function attach(socket: WebSocket, store: PluginStore) {
       `agyGit.tick(${JSON.stringify(feedback)}, ${JSON.stringify(locale)}, ${JSON.stringify(repo)})`,
     );
     let intent = state?.intent || '';
-    let intentAction: OverviewAction = state?.action === 'push' ? 'push' : 'commit';
+    let intentAction: OverviewAction = parseAction(state?.action);
     const nextConvId = state?.conversationId || '';
     const nextHints = Array.isArray(state?.projectHints) ? state.projectHints : [];
     const nextHintsKey = nextHints.join('\0');
@@ -141,7 +153,7 @@ async function attach(socket: WebSocket, store: PluginStore) {
         );
         if (!intent && state?.intent) {
           intent = state.intent;
-          intentAction = state.action === 'push' ? 'push' : 'commit';
+          intentAction = parseAction(state.action);
         }
       }
     }

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handleHookPayload } from '../src/hook/index.js';
-import { commitConversation, pushConversation } from '../src/overview/commit.js';
+import { commitAllChanges, commitConversation, pushConversation } from '../src/overview/commit.js';
 import { isConversationWindow } from '../src/overview/desktop.js';
 import { generateAiCommitDraft } from '../src/server/ai-draft.js';
 import { runGit } from '../src/shared/git.js';
@@ -19,6 +19,7 @@ describe('desktop overview commit', { timeout: 15000 }, () => {
   let store: PluginStore;
   const git = async (...args: string[]) => (await runGit(repo, args)).stdout.trim();
   const commit = (id = 'current', visible = true) => commitConversation(store, id, vi.fn(), async () => visible);
+  const commitAll = (id = 'current', visible = true) => commitAllChanges(store, id, vi.fn(), async () => visible);
 
   beforeEach(async () => {
     dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agy-overview-')));
@@ -390,6 +391,63 @@ describe('desktop overview commit', { timeout: 15000 }, () => {
     const result = await commit('current');
     expect(result.committedFiles.sort()).toEqual(['card.ts', 'from-subagent.ts']);
     expect(await git('show', 'HEAD:from-subagent.ts')).toBe('export const sub = true;');
+  });
+
+  it('commitAllChanges commits current session, other sessions, manual and partially staged edits together and prunes tracking', async () => {
+    store.saveDraft(repo, { message: 'manual', source: 'user', updatedAt: new Date().toISOString() });
+    // Add an unassigned file and partially stage card.ts so we cover every working-tree state.
+    fs.writeFileSync(path.join(repo, 'manual.ts'), 'export const manual = 1;\n');
+    await git('add', 'card.ts');
+    fs.appendFileSync(path.join(repo, 'card.ts'), '\nexport const card2 = 2;\n');
+
+    const progress = vi.fn();
+    const result = await commitAllChanges(store, 'current', progress, async () => true);
+    expect(result.subject).toBe(generated.message);
+    expect(result.remainingFiles).toBe(0);
+    expect(result.committedFiles.sort()).toEqual(['card.ts', 'manual.ts', 'other.ts']);
+    expect(progress).toHaveBeenCalledWith(expect.stringContaining('全部 3 个文件'));
+    expect(generateAiCommitDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        files: expect.arrayContaining(['card.ts', 'manual.ts', 'other.ts']),
+        sessionTitle: undefined,
+      }),
+      expect.any(Object),
+    );
+    expect((await git('show', '--pretty=format:', '--name-only', 'HEAD')).split('\n').sort()).toEqual([
+      'card.ts',
+      'manual.ts',
+      'other.ts',
+    ]);
+    expect(await git('status', '--porcelain')).toBe('');
+    expect(store.getDraft(repo)?.message).toBe('manual');
+    expect(store.getSnapshot(repo).files).toEqual({});
+    await expect(commitAll()).rejects.toThrow('暂无可提交');
+  });
+
+  it('commitAllChanges cancels on concurrent edits, detached HEAD, session switch, or unsupported generation mode', async () => {
+    // Rejects detached HEAD.
+    const headSha = await git('rev-parse', 'HEAD');
+    await git('checkout', '--detach', headSha);
+    await expect(commitAll()).rejects.toThrow('游离');
+    await git('checkout', 'main');
+
+    // Rejects session generation mode.
+    store.updatePrefs({ generationMode: 'session' });
+    await expect(commitAll()).rejects.toThrow('后台生成');
+    store.updatePrefs({ generationMode: 'auto' });
+
+    // Cancels if another file changes during generation and blocks concurrent commit/push.
+    vi.mocked(generateAiCommitDraft).mockImplementationOnce(async () => {
+      await expect(commitAll()).rejects.toThrow('正在生成');
+      await expect(commit()).rejects.toThrow('正在生成');
+      fs.writeFileSync(path.join(repo, 'other.ts'), 'changed-during-run');
+      return generated;
+    });
+    await expect(commitAll()).rejects.toThrow('变化');
+
+    // Cancels if user switches conversation during generation.
+    await expect(commitAll('current', false)).rejects.toThrow('取消');
+    expect(await git('log', '-1', '--format=%s')).toBe('initial');
   });
 });
 

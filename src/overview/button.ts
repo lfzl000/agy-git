@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 
-export type OverviewAction = 'commit' | 'push';
+export type OverviewAction = 'commit' | 'commitAll' | 'push';
 
 export interface Feedback {
   id: string;
@@ -28,6 +28,7 @@ export function installButton() {
   const texts = {
     zh: {
       buttonTitle: '生成提交信息并本地提交本会话改动，共用文件按行拆分，不推送',
+      commitAllTitle: '生成提交信息并本地提交当前仓库所有修改（含其他会话与未归属改动），不推送',
       pushTitle: '推送当前分支到远端（首次推送自动建立上游）',
       openTitle: '打开完整 Git 面板',
       composerTitle: (repo: ComposerRepoInfo) =>
@@ -36,13 +37,16 @@ export function installButton() {
         `当前 Git 仓库 ${repo.repoName}，分支 ${repo.branch}，点击打开 Git 面板`,
       checking: '正在检查改动…',
       committing: '正在生成并提交…',
+      committingAll: '正在提交所有修改…',
       otherBusy: '其他会话正在处理…',
       idle: '生成并提交本会话改动',
+      commitAllIdle: '提交所有修改',
       pushIdle: '推送',
       pushing: '推送中…',
     },
     en: {
       buttonTitle: 'Generate a commit message and locally commit this session’s changes (shared files split by line, no push)',
+      commitAllTitle: 'Generate a commit message and locally commit all changes in this repository (including other sessions and unassigned changes), no push',
       pushTitle: 'Push the current branch to remote (sets upstream on first push)',
       openTitle: 'Open full Git panel',
       composerTitle: (repo: ComposerRepoInfo) =>
@@ -51,8 +55,10 @@ export function installButton() {
         `Git repository ${repo.repoName}, branch ${repo.branch}. Click to open Git panel`,
       checking: 'Checking changes…',
       committing: 'Generating & committing…',
+      committingAll: 'Committing all…',
       otherBusy: 'Another session is running…',
       idle: 'Commit Session Changes',
+      commitAllIdle: 'Commit All Changes',
       pushIdle: 'Push',
       pushing: 'Pushing…',
     },
@@ -159,10 +165,38 @@ export function installButton() {
     openGitPanel();
   };
   actions.append(button, pushButton, open);
+
+  const commitAllButton = document.createElement('button');
+  commitAllButton.type = 'button';
+  commitAllButton.title = texts.zh.commitAllTitle;
+  commitAllButton.dataset.testid = 'agy-git-quick-commit-all';
+  commitAllButton.style.cssText = [
+    'display:flex;align-items:center;justify-content:center;gap:6px;width:100%;min-height:30px;padding:0 10px;margin-top:6px',
+    'border-radius:8px;font:inherit;font-size:13px;font-weight:500;cursor:pointer',
+    'color:var(--muted-foreground,currentColor);border:1px solid color-mix(in srgb,currentColor 14%,transparent)',
+    'background:color-mix(in srgb,currentColor 3%,transparent);transition:background .12s,border-color .12s,color .12s,opacity .12s',
+  ].join(';');
+  commitAllButton.onmouseenter = () => {
+    if (commitAllButton.disabled) return;
+    commitAllButton.style.color = 'var(--foreground,currentColor)';
+    commitAllButton.style.background = 'color-mix(in srgb,currentColor 8%,transparent)';
+    commitAllButton.style.borderColor = 'color-mix(in srgb,currentColor 20%,transparent)';
+  };
+  commitAllButton.onmouseleave = () => {
+    commitAllButton.style.color = 'var(--muted-foreground,currentColor)';
+    commitAllButton.style.background = 'color-mix(in srgb,currentColor 3%,transparent)';
+    commitAllButton.style.borderColor = 'color-mix(in srgb,currentColor 14%,transparent)';
+  };
+  const commitAllIcon = makeIcon('M1.75 8.75 4.75 11.75 10.75 4.75M7.25 11.75 14.25 4.75', 15, '1.5');
+  commitAllIcon.style.cssText = 'flex:none';
+  const commitAllLabel = document.createElement('span');
+  commitAllLabel.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  commitAllButton.append(commitAllIcon, commitAllLabel);
+
   const note = document.createElement('div');
   note.setAttribute('role', 'status');
   note.style.cssText = 'font-size:12px;line-height:1.5;overflow-wrap:anywhere;margin-top:6px';
-  root.append(actions, note);
+  root.append(actions, commitAllButton, note);
 
   const composerBadge = document.createElement('button');
   composerBadge.type = 'button';
@@ -374,8 +408,20 @@ export function installButton() {
     queued = mountedId;
     queuedAction = 'commit';
     button.disabled = true;
+    commitAllButton.disabled = true;
     pushButton.disabled = true;
     label.textContent = texts[activeLocale].checking;
+    note.hidden = true;
+  };
+  commitAllButton.onclick = event => {
+    event.stopPropagation();
+    if (!event.isTrusted || !commitAllButton.isConnected || commitAllButton.disabled || !mountedId || mountedId !== current()) return;
+    queued = mountedId;
+    queuedAction = 'commitAll';
+    button.disabled = true;
+    commitAllButton.disabled = true;
+    pushButton.disabled = true;
+    commitAllLabel.textContent = texts[activeLocale].checking;
     note.hidden = true;
   };
   pushButton.onclick = event => {
@@ -384,6 +430,7 @@ export function installButton() {
     queued = mountedId;
     queuedAction = 'push';
     button.disabled = true;
+    commitAllButton.disabled = true;
     pushButton.disabled = true;
     pushLabel.textContent = texts[activeLocale].pushing;
     note.hidden = true;
@@ -398,6 +445,7 @@ export function installButton() {
     activeLocale = locale === 'en' ? 'en' : 'zh';
     const copy = texts[activeLocale];
     if (button.title !== copy.buttonTitle) button.title = copy.buttonTitle;
+    if (commitAllButton.title !== copy.commitAllTitle) commitAllButton.title = copy.commitAllTitle;
     if (pushButton.title !== copy.pushTitle) pushButton.title = copy.pushTitle;
     if (open.title !== copy.openTitle) {
       open.title = copy.openTitle;
@@ -455,18 +503,28 @@ export function installButton() {
     const title = intentAction === 'commit'
       ? copy.checking
       : inFlight
-        ? (info ? (activeAction === 'push' ? copy.idle : copy.committing) : copy.otherBusy)
+        ? (info ? (activeAction === 'commit' ? copy.committing : copy.idle) : copy.otherBusy)
         : copy.idle;
+    const commitAllTitleText = intentAction === 'commitAll'
+      ? copy.checking
+      : inFlight && info && activeAction === 'commitAll'
+        ? copy.committingAll
+        : copy.commitAllIdle;
     const pushTitleText = activeAction === 'push' ? copy.pushing : copy.pushIdle;
     if (label.textContent !== title) label.textContent = title;
+    if (commitAllLabel.textContent !== commitAllTitleText) commitAllLabel.textContent = commitAllTitleText;
     if (pushLabel.textContent !== pushTitleText) pushLabel.textContent = pushTitleText;
     if (button.disabled !== busy) button.disabled = busy;
+    if (commitAllButton.disabled !== busy) commitAllButton.disabled = busy;
     if (pushButton.disabled !== busy) pushButton.disabled = busy;
     button.style.cursor = busy ? 'progress' : 'pointer';
+    commitAllButton.style.cursor = busy ? 'progress' : 'pointer';
     pushButton.style.cursor = busy ? 'progress' : 'pointer';
     button.style.opacity = busy ? '.7' : '1';
+    commitAllButton.style.opacity = busy ? '.7' : '1';
     pushButton.style.opacity = busy ? '.7' : '1';
-    const nextHighlight = !busy && info?.state === 'success' && (info.action ?? 'commit') === 'commit';
+    const lastAction = info?.action ?? 'commit';
+    const nextHighlight = !busy && info?.state === 'success' && (lastAction === 'commit' || lastAction === 'commitAll');
     if (nextHighlight !== pushHighlighted) {
       pushHighlighted = nextHighlight;
       applyPushTone(false);

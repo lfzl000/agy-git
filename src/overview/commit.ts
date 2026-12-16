@@ -26,6 +26,7 @@ function overviewText(locale: UiLocale) {
         conflicts: 'Resolve merge conflicts first',
         detached: 'HEAD is detached; switch to a branch first',
         noChanges: 'No committable changes in this session',
+        noAllChanges: 'No committable changes in this repository',
         overlap: (file: string) => `Overlapping edits in ${file}; confirm in the Git panel`,
         sharedNoHistory: (file: string) => `Shared file ${file} has no line history; confirm in the Git panel`,
         renameOrPartial: 'Renamed or partially staged files detected; confirm scope in the Git panel',
@@ -38,9 +39,11 @@ function overviewText(locale: UiLocale) {
         noRemote: 'No remote configured for this repository',
         sessionModeUnsupported: 'Quick commit needs background generation; select Auto or a background model in Git Settings',
         generating: (branch: string, n: number) => `${branch} · Generating commit message for ${n} ${n === 1 ? 'file' : 'files'}…`,
+        generatingAll: (branch: string, n: number) => `${branch} · Generating commit message for all ${n} ${n === 1 ? 'file' : 'files'}…`,
         generateFailed: 'Generation failed; please try again',
         changedDuringRun: 'Session or changes changed during generation; commit cancelled',
         committing: (branch: string, n: number) => `${branch} · Committing ${n} ${n === 1 ? 'file' : 'files'}…`,
+        committingAll: (branch: string, n: number) => `${branch} · Committing all ${n} ${n === 1 ? 'file' : 'files'}…`,
         pushing: (branch: string, setUpstream: boolean) =>
           setUpstream ? `${branch} · Pushing and setting upstream…` : `${branch} · Pushing…`,
       }
@@ -48,6 +51,7 @@ function overviewText(locale: UiLocale) {
         conflicts: '请先解决合并冲突',
         detached: 'HEAD 已游离，请先切换到分支',
         noChanges: '本会话暂无可提交的改动',
+        noAllChanges: '当前仓库暂无可提交的改动',
         overlap: (file: string) => `${file} 有重叠编辑，请在 Git 面板确认`,
         sharedNoHistory: (file: string) => `共用文件 ${file} 缺少逐行记录，请在 Git 面板确认`,
         renameOrPartial: '有重命名或部分暂存的文件，请在 Git 面板确认范围',
@@ -60,9 +64,11 @@ function overviewText(locale: UiLocale) {
         noRemote: '当前仓库没有配置任何远端，无法推送',
         sessionModeUnsupported: '概览需要后台生成，请在 Git 设置中选择「自动选择」或指定后台模型',
         generating: (branch: string, n: number) => `${branch} · 正在为 ${n} 个文件生成提交信息…`,
+        generatingAll: (branch: string, n: number) => `${branch} · 正在为全部 ${n} 个文件生成提交信息…`,
         generateFailed: '生成失败，请重试',
         changedDuringRun: '会话或改动已变化，已取消提交',
         committing: (branch: string, n: number) => `${branch} · 正在提交 ${n} 个文件…`,
+        committingAll: (branch: string, n: number) => `${branch} · 正在提交全部 ${n} 个文件…`,
         pushing: (branch: string, setUpstream: boolean) =>
           setUpstream ? `${branch} · 正在推送并建立上游…` : `${branch} · 正在推送…`,
       };
@@ -181,6 +187,107 @@ export async function commitConversation(
   } finally {
     busy.delete(repo);
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function scopeAll(repo: string, locale: UiLocale) {
+  const msg = overviewText(locale);
+  const status = await getRepoStatus(repo);
+  if (status.hasConflicts) throw new Error(msg.conflicts);
+  if (status.isDetached) throw new Error(msg.detached);
+  if (!status.files.length) throw new Error(msg.noAllChanges);
+  const head = status.isInitialCommit ? null : (await runGit(repo, ['rev-parse', 'HEAD'])).stdout.trim();
+  const files = status.files.map(file => file.path);
+  const stamps = status.files.map(file => {
+    const { absPath } = assertPathInsideRepo(repo, file.path);
+    const stat = fs.lstatSync(absPath, { bigint: true, throwIfNoEntry: false });
+    return [
+      file.path,
+      file.origPath ?? '',
+      file.indexStatus,
+      file.workTreeStatus,
+      stat?.ctimeNs.toString(),
+      stat?.size.toString(),
+    ];
+  });
+  return {
+    branch: status.branch,
+    files,
+    head,
+    key: JSON.stringify([head, status.branch, stamps]),
+  };
+}
+
+export async function commitAllChanges(
+  store: PluginStore,
+  conversationId: string,
+  progress: (text: string) => void,
+  stillCurrent: () => Promise<boolean>,
+) {
+  const initialLocale = normalizeLocale(store.getPrefs().locale);
+  const initialMsg = overviewText(initialLocale);
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(conversationId)) throw new Error(initialMsg.invalidSession);
+  const ctx = { conversationId, skipRemoteLookup: true };
+  const repo = await resolveTargetRepo(store, undefined, ctx);
+  if (!repo) throw new Error(initialMsg.noRepo);
+  if (busy.has(repo)) throw new Error(initialMsg.repoBusy);
+  busy.add(repo);
+  try {
+    const prefs = store.getPrefs();
+    const locale = normalizeLocale(prefs.locale);
+    const msg = overviewText(locale);
+    const { files, branch, key } = await scopeAll(repo, locale);
+    await assertNoOperationInProgress(repo);
+    if (prefs.generationMode === 'session') {
+      throw new Error(msg.sessionModeUnsupported);
+    }
+    progress(msg.generatingAll(branch, files.length));
+    const requestId = randomUUID();
+    // A request ID keeps this transient result out of the full panel's draft.
+    const result = await handleToolCall(store, 'app_generate_ai_draft', {
+      repoPath: repo, files, requestId,
+      generationMode: prefs.generationMode ?? 'auto', openaiBaseUrl: prefs.openaiBaseUrl,
+    }, ctx);
+    const draft = result.structuredContent?.draft as CommitDraft | undefined;
+    if (!result.structuredContent?.ok || !draft?.message.trim() || draft.requestId !== requestId) {
+      throw new Error(result.content[0]?.text || msg.generateFailed);
+    }
+    if (await resolveTargetRepo(store, undefined, ctx) !== repo ||
+        (await scopeAll(repo, locale)).key !== key || !(await stillCurrent())) {
+      throw new Error(msg.changedDuringRun);
+    }
+    progress(msg.committingAll(branch, files.length));
+    await assertNoOperationInProgress(repo);
+    const rules = resolveCommitRules(repo, files, prefs);
+    const trailer = prefs.includeSessionTrailer && rules.allowSessionTrailer ? conversationId : undefined;
+    const committed = await commitFiles(repo, { stageAll: true, message: draft.message, sessionTrailer: trailer });
+    const after = await getRepoStatus(repo).catch(() => null);
+    await store.withRepoLock(repo, () => {
+      if (after) {
+        const dirtyPaths = new Set(after.files.map(file => file.path));
+        store.pruneCleanSessionFiles(repo, dirtyPaths);
+        const snapshot = store.getSnapshot(repo);
+        const nextFiles: typeof snapshot.files = Object.create(null);
+        for (const [relPath, info] of Object.entries(snapshot.files)) {
+          if (dirtyPaths.has(relPath)) {
+            nextFiles[relPath] = { status: info.status, mtimeMs: info.mtimeMs, size: info.size };
+          }
+        }
+        snapshot.files = nextFiles;
+        snapshot.head = committed.hash;
+        store.saveSnapshot(repo, snapshot);
+      } else {
+        const committedPaths = Array.from(new Set([...files, ...committed.committedFiles]));
+        store.removeSessionFiles(repo, committedPaths);
+        const snapshot = store.getSnapshot(repo);
+        for (const file of committedPaths) delete snapshot.files[file];
+        snapshot.head = committed.hash;
+        store.saveSnapshot(repo, snapshot);
+      }
+    });
+    return { ...committed, remainingFiles: after?.files.length ?? 0 };
+  } finally {
+    busy.delete(repo);
   }
 }
 
