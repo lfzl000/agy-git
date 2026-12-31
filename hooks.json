@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "./bin/agy-git-hook",
+        "command": "bash ./bin/agy-git-hook",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "./bin/agy-git-hook",
+        "command": "bash ./bin/agy-git-hook",
         "timeout": 10
       }
     ],
@@ -20,7 +20,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./bin/agy-git-hook",
+            "command": "bash ./bin/agy-git-hook",
             "timeout": 10
           }
         ]

@@ -68,7 +68,20 @@
 
 **环境要求：** Node.js >= 20（桌面端概览一键提交需 Node.js >= 22）、Git >= 2.30。
 
-### 1. 构建与安装
+### 1. 安装插件
+
+#### 方式一：通过 GitHub 一键直装（推荐）
+
+仓库默认分支已包含预构建的自包含运行时产物（`dist/`），可直接通过 Antigravity CLI 安装，无需克隆仓库或手动构建：
+
+```bash
+agy plugin install https://github.com/lfzl000/agy-git
+```
+
+> [!NOTE]
+> 由于本插件包含带权限声明的 `sidecars/overview`，首次通过 CLI 安装后默认处于禁用状态。请在 Antigravity App 中打开 **Plugins > Installed**，找到 **Git 会话管理** 确认并启用一次即可生效。
+
+#### 方式二：从源码构建安装（本地开发）
 
 ```bash
 git clone https://github.com/lfzl000/agy-git.git
@@ -190,6 +203,7 @@ agy-git/
 ├── bin/
 │   ├── agy-git-server        # MCP Server 启动脚本（兼容 Homebrew/nvm/Volta Node）
 │   └── agy-git-hook          # Hook 执行脚本
+├── dist/                     # 预构建自包含运行时产物（支持 GitHub 一键直装）
 ├── assets/logo.svg           # 插件图标
 ├── rules/AGENTS.md           # 插件常驻规则
 ├── skills/git-workflow/      # Git 与 AGENTS.md Commit 工作流 Skill

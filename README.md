@@ -68,7 +68,20 @@ English · [简体中文](README.zh-CN.md) · [Core Features](#core-features) ·
 
 **Requirements:** Node.js >= 20 (Node.js >= 22 for the desktop Overview shortcut) and Git >= 2.30.
 
-### 1. Build & Install
+### 1. Install the Plugin
+
+#### Option 1: Direct Install from GitHub (Recommended)
+
+Prebuilt self-contained runtime bundles (`dist/`) are committed on `main`, so you can install directly via the Antigravity CLI without cloning or building manually:
+
+```bash
+agy plugin install https://github.com/lfzl000/agy-git
+```
+
+> [!NOTE]
+> Because this plugin bundles `sidecars/overview` with declared permissions, a fresh CLI install starts disabled by default. Open **Plugins > Installed** in the Antigravity App and enable **Git 会话管理** once to activate it.
+
+#### Option 2: Build & Install from Source (Development)
 
 ```bash
 git clone https://github.com/lfzl000/agy-git.git
@@ -188,6 +201,7 @@ agy-git/
 ├── bin/
 │   ├── agy-git-server        # MCP server launcher (Homebrew/nvm/Volta compatible)
 │   └── agy-git-hook          # Hook runner
+├── dist/                     # Prebuilt standalone runtime bundles (for GitHub direct install)
 ├── assets/logo.svg           # Plugin icon
 ├── rules/AGENTS.md           # Built-in agent rules
 ├── skills/git-workflow/      # Git & AGENTS.md commit workflow skill

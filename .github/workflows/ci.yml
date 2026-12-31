@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Check UI style classes
+        run: npm run check:styles
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build runtime bundles
+        run: npm run build
+
+      - name: Verify dist bundles are present and up to date
+        run: |
+          for file in dist/server.mjs dist/hook.mjs dist/overview.mjs dist/app.html; do
+            if [ ! -f "$file" ]; then
+              echo "Missing required bundle: $file"
+              exit 1
+            fi
+          done
+
+          if [ -n "$(git status --porcelain -- dist/)" ]; then
+            echo "dist/ is out of date with source files. Run 'npm run build' and commit the updated dist/ bundles."
+            git status --short -- dist/
+            exit 1
+          fi
+
+      - name: Smoke test standalone runtime without node_modules
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          cp -R plugin.json mcp_config.json hooks.json bin dist rules skills sidecars "$TMP_DIR/"
+          chmod -x "$TMP_DIR/bin/agy-git-hook" "$TMP_DIR/bin/agy-git-server"
+          OUT="$(cd "$TMP_DIR" && printf '{}' | bash ./bin/agy-git-hook)"
+          if [ "$OUT" != "{}" ]; then
+            echo "Unexpected hook output: $OUT"
+            exit 1
+          fi
